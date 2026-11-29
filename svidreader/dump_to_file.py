@@ -49,6 +49,9 @@ class DumpToFile(VideoSupplier):
         self.dtype = None
         self.keep_order = keep_order
         self.opts = opts
+        self.writer = writer
+        self.makedir = makedir
+        self.comment = comment
         self.module = None
         if makedir:
             from pathlib import Path
@@ -74,6 +77,20 @@ class DumpToFile(VideoSupplier):
             self.output = open(outputfile, 'w')
             if comment is not None:
                 self.output.write(comment + '\n')
+
+    def get_effect_name(self):
+        return "dump"
+
+    def get_effect_options(self):
+        # output is always required by the parser.
+        options = {"output": self.outputfile}
+        if self.writer is not None:
+            options["writer"] = self.writer
+        if self.makedir:
+            options["mkdir"] = None
+        if self.comment is not None:
+            options["comment"] = self.comment
+        return options
 
     def __enter__(self):
         return self

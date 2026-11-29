@@ -27,6 +27,9 @@ class Image2Text(VideoSupplier):
     def __init__(self, reader):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
 
+    def get_effect_name(self):
+        return "image2text"
+
     def read(self, index, force_type=np):
         import pytesseract
         img = self.inputs[0].read(index=index, force_type=force_type)
@@ -37,6 +40,9 @@ class PixelCorrection(VideoSupplier):
     def __init__(self, reader):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
         self.cache = {}
+
+    def get_effect_name(self):
+        return "pixel_correction"
 
     def read(self, index, force_type=np):
         key_indices = np.copy(self.inputs[0].get_key_indices())
@@ -74,6 +80,12 @@ class Arange(VideoSupplier):
         super().__init__(n_frames=inputs[0].n_frames, inputs=inputs)
         self.ncols = ncols
 
+    def get_effect_name(self):
+        return "arange"
+
+    def get_effect_options(self):
+        return {"ncols": int(self.ncols)}
+
     def read(self, index, force_type=np):
         if force_type is None:
             force_type = np
@@ -100,6 +112,9 @@ class Concatenate(VideoSupplier):
         super().__init__(n_frames=np.sum([inp.n_frames for inp in inputs]), inputs=inputs)
         self.videostarts = np.cumsum([0] + [inp.n_frames for inp in inputs])
 
+    def get_effect_name(self):
+        return "concatenate"
+
     def read(self, index, force_type=np):
         iinput = np.searchsorted(self.videostarts, index, side='right') - 1
         index = index - self.videostarts[iinput]
@@ -109,6 +124,9 @@ class Concatenate(VideoSupplier):
 class MarkBorder(VideoSupplier):
     def __init__(self, reader):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
+
+    def get_effect_name(self):
+        return "border"
 
     def read(self, index, force_type=np):
         image = self.inputs[0].read(index, force_type=force_type)
@@ -127,6 +145,8 @@ class MarkBorder(VideoSupplier):
 class ConvertColorspace(VideoSupplier):
     def __init__(self, reader, source, destination):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
+        self.source = source
+        self.destination = destination
         if source == destination:
             self.functional = lambda x, force_type: x
         elif source == "rgb" and destination == "hsv":
@@ -135,6 +155,12 @@ class ConvertColorspace(VideoSupplier):
             self.functional = lambda x, force_type: ConvertColorspace.hsv2rgb(x, force_type)
         else:
             raise Exception(f"Conversion from {source} to {destination} not implemented")
+
+    def get_effect_name(self):
+        return "convert_colorspace"
+
+    def get_effect_options(self):
+        return {"source": self.source, "destination": self.destination}
 
     def read(self, index, force_type=np):
         return self.functional(self.inputs[0].read(index, force_type=force_type), force_type=force_type)
@@ -202,6 +228,15 @@ class Crop(VideoSupplier):
         self.width = width
         self.height = height
         self.last = (np.nan, None)
+
+    def get_effect_name(self):
+        return "crop"
+
+    def get_effect_options(self):
+        # The parser accepts size=WxH and/or rect=XxYxWxH (rect overrides size).
+        if int(self.x) == 0 and int(self.y) == 0:
+            return {"size": f"{int(self.width)}x{int(self.height)}"}
+        return {"rect": f"{int(self.x)}x{int(self.y)}x{int(self.width)}x{int(self.height)}"}
 
     def read(self, index, force_type=np):
         last = self.last
@@ -287,6 +322,14 @@ class MaskAlpha(VideoSupplier):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
         self.figure = figure
 
+    def get_effect_name(self):
+        return "alphamask"
+
+    def get_effect_options(self):
+        # The parser passes figure=effect_options.get('mask'), so the option
+        # must always be emitted, even for the default figure.
+        return {"mask": self.figure}
+
     def read(self, index, force_type=np):
         img = self.inputs[0].read(index=index, force_type=force_type)
         if self.figure == "circle":
@@ -306,6 +349,8 @@ class MaskAlpha(VideoSupplier):
 class Math(VideoSupplier):
     def __init__(self, reader, expression, library=None):
         super().__init__(n_frames=reader[0].n_frames, inputs=reader)
+        self.expression = expression
+        self.library = library
         if library is None:
             self.xp = None
         elif library == 'numpy':
@@ -319,6 +364,15 @@ class Math(VideoSupplier):
         else:
             raise Exception(f'Library {library} not known')
         self.exp = compile(expression, '<string>', 'exec')
+
+    def get_effect_name(self):
+        return "math"
+
+    def get_effect_options(self):
+        options = {"exp": self.expression}
+        if self.library is not None:
+            options["library"] = self.library
+        return options
 
     @staticmethod
     def name():
@@ -344,6 +398,12 @@ class MaxIndex(VideoSupplier):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
         self.count = int(count)
         self.radius = int(radius)
+
+    def get_effect_name(self):
+        return "argmax"
+
+    def get_effect_options(self):
+        return {"count": int(self.count), "radius": int(self.radius)}
 
     @staticmethod
     def get_maxpixels(img, count, radius):
@@ -396,6 +456,12 @@ class Scale(VideoSupplier):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
         self.scale = scale
 
+    def get_effect_name(self):
+        return "scale"
+
+    def get_effect_options(self):
+        return {"scale": float(self.scale)}
+
     def read(self, index, force_type=np):
         lib = "cv"
         img = self.inputs[0].read(index=index, force_type=force_type)
@@ -439,6 +505,12 @@ def read_map(filename, source='from', destination='to', sourceoffset=0, destinat
 class PermutateFrames(VideoSupplier):
     def __init__(self, reader, permutation=None, mapping=None, source='from', destination='to', sourceoffset=0,
                  destinationoffset=0, invalid_action="black"):
+        self.raw_permutation = permutation if isinstance(permutation, str) else None
+        self.raw_mapping = mapping if isinstance(mapping, str) else None
+        self.source = source
+        self.destination = destination
+        self.sourceoffset = sourceoffset
+        self.destinationoffset = destinationoffset
         if isinstance(permutation, str):
             permutation = read_numbers(permutation) + destinationoffset
         elif isinstance(mapping, str):
@@ -472,6 +544,20 @@ class PermutateFrames(VideoSupplier):
             n_frames = len(self.permutation)
         super().__init__(n_frames=n_frames, inputs=(reader,))
 
+    def get_effect_name(self):
+        return "permutate"
+
+    def get_effect_options(self):
+        options = {"sourceoffset": int(self.sourceoffset),
+                   "destinationoffset": int(self.destinationoffset)}
+        if self.raw_permutation is not None:
+            options["input"] = self.raw_permutation
+        elif self.raw_mapping is not None:
+            options["map"] = self.raw_mapping
+            options["source"] = self.source
+            options["destination"] = self.destination
+        return options
+
     def read(self, index, force_type=np):
         if index in self.permutation if isinstance(self.permutation, dict) else 0 <= index < len(self.permutation):
             return self.inputs[0].read(index=self.permutation[index], force_type=force_type)
@@ -482,6 +568,9 @@ class BgrToGray(VideoSupplier):
     def __init__(self, reader):
         super().__init__(n_frames=reader.n_frames * 3, inputs=(reader,))
 
+    def get_effect_name(self):
+        return "bgr2gray"
+
     def read(self, index, force_type=np):
         img = self.inputs[0].read(index=index // 3, force_type=force_type)
         return img[:, :, [index % 3]]
@@ -490,6 +579,9 @@ class BgrToGray(VideoSupplier):
 class GrayToBgr(VideoSupplier):
     def __init__(self, reader):
         super().__init__(n_frames=reader.n_frames // 3, inputs=(reader,))
+
+    def get_effect_name(self):
+        return "gray2bgr"
 
     def read(self, index, force_type=np):
         return np.dstack([self.inputs[0].read(index=index * 3 + i, force_type=force_type) for i in range(3)])
@@ -500,6 +592,12 @@ class ChangeFramerate(VideoSupplier):
         super().__init__(n_frames=int(np.round(reader.n_frames / factor)), inputs=(reader,))
         self.factor = factor
 
+    def get_effect_name(self):
+        return "change_framerate"
+
+    def get_effect_options(self):
+        return {"factor": float(self.factor)}
+
     def read(self, index, force_type=np):
         return self.inputs[0].read(int(np.round(index * self.factor)), force_type=force_type)
 
@@ -507,6 +605,9 @@ class ChangeFramerate(VideoSupplier):
 class PrintEffect(VideoSupplier):
     def __init__(self, reader):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
+
+    def get_effect_name(self):
+        return "print"
 
     def read(self, index, force_type=np):
         frame = self.inputs[0].read(index=index, force_type=force_type)
@@ -516,6 +617,9 @@ class PrintEffect(VideoSupplier):
 class TriggerEffect(VideoSupplier):
     def __init__(self,  passthrough_reader, trigger_reader):
         super().__init__(n_frames=passthrough_reader.n_frames, inputs=(passthrough_reader,*trigger_reader))
+
+    def get_effect_name(self):
+        return "trigger"
 
     def read(self, index, force_type=np):
         result = self.inputs[0].read(index=index, force_type=force_type)
@@ -530,6 +634,14 @@ class ConstFrame(VideoSupplier):
         super().__init__(n_frames=n_frames, inputs=inputs)
         self.frame = frame
         self.img = img
+
+    def get_effect_name(self):
+        if not self.inputs:
+            raise NotImplementedError("ConstFrame without a reader cannot be represented in a pipeline string")
+        return "const"
+
+    def get_effect_options(self):
+        return {"frame": int(self.frame)}
 
     def read(self, index, force_type=np):
         if self.img is None:
@@ -575,6 +687,19 @@ class Overlay(VideoSupplier):
         super().__init__(n_frames=reader.n_frames, inputs=(reader, overlay))
         self.x, self.y = x, y
         self.overlay_index = (lambda index: 1) if overlay.n_frames == 1 else (lambda index: index)
+
+    def get_effect_name(self):
+        return "overlay"
+
+    def get_effect_options(self):
+        # The parser passes x/y raw (default int 0, string when given in a
+        # pipeline string), so normalize numeric strings to keep the string
+        # stable across a round trip.
+        def normalize(value):
+            if isinstance(value, str) and value.lstrip("-").isdigit():
+                return int(value)
+            return value
+        return {"x": normalize(self.x), "y": normalize(self.y)}
 
     def read(self, index, force_type=np):
         img = self.inputs[0].read(index=index, force_type=force_type)

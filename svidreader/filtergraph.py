@@ -156,6 +156,8 @@ def create_filtergraph_from_string(inputs, pipeline, gui_callback=None, options=
     sp = pipeline.split(';')
     last = inputs
     for line in sp:
+        if not line.strip():
+            continue
         try:
             curinputs = []
             while True:
@@ -200,6 +202,14 @@ def create_filtergraph_from_string(inputs, pipeline, gui_callback=None, options=
                 last = ImageCache(curinputs[0], maxcount=effect_options.get('cmax', 5),
                                   processes=effect_options.get('num_threads', 1),
                                   preload=effect_options.get('preload', 2))
+            elif effectname == 'diskcache':
+                assert len(curinputs) == 1
+                from svidreader.cache.diskcache import DiskImageCache
+                last = DiskImageCache(reader=curinputs[0],
+                                      base_dir=effect_options.get('dir', '/tmp'),
+                                      hashcode=effect_options.get('hashcode', None),
+                                      extension=effect_options.get('ext', '.png'),
+                                      num_workers=int(effect_options.get('num_threads', 1)))
             elif effectname == 'bgr2gray':
                 assert len(curinputs) == 1
                 last = BgrToGray(curinputs[0])
@@ -346,7 +356,7 @@ def create_filtergraph_from_string(inputs, pipeline, gui_callback=None, options=
                 last = MarkBorder(curinputs[0])
             elif effectname == "scraper":
                 assert len(curinputs) == 1
-                from svidreader.videoscraper import VideoScraper
+                from svidreader.filter.external.videoscraper import VideoScraper
                 last = VideoScraper(curinputs[0], tokens=effect_options['tokens'])
             elif effectname == "argmax":
                 assert len(curinputs) == 1
@@ -386,6 +396,11 @@ def create_filtergraph_from_string(inputs, pipeline, gui_callback=None, options=
                 from svidreader.effects import Overlay
                 last = Overlay(reader=curinputs[0], overlay=curinputs[1], x=effect_options.get('x', 0),
                                y=effect_options.get('y', 0))
+            elif effectname == "mediapipe_segment":
+                assert len(curinputs) == 1
+                from svidreader.filter.external.mediapipe import MediaPipeSegmentation
+                last = MediaPipeSegmentation(curinputs[0], effect_options,
+                                             labels=effect_options.get('labels', None))
             else:
                 raise Exception("Effectname " + effectname + " not known")
             for idx, out in enumerate(curoutputs):
@@ -394,3 +409,22 @@ def create_filtergraph_from_string(inputs, pipeline, gui_callback=None, options=
             raise e
     filtergraph['out'] = last[0] if isinstance(last, list) else last
     return filtergraph
+
+
+def copy_filtergraph(filtergraph, omit_caches=False):
+    """Deep copy of a filter graph created by create_filtergraph_from_string.
+
+    The graph is serialized with VideoSupplier.to_pipeline_string and
+    re-parsed, so all effects in the copy are new objects with independent
+    state. The root readers are shared with the original graph, as they
+    are the data source.
+
+    If omit_caches is True, ImageCache nodes, which only speed up reading
+    and don't influence the output data, are dropped from the copy.
+
+    Graphs containing effects that cannot be represented as a pipeline
+    statement (VideoSupplier.get_effect_name raises NotImplementedError
+    for them) cannot be copied.
+    """
+    inputs, pipeline = filtergraph['out'].to_pipeline_string(omit_caches=omit_caches)
+    return create_filtergraph_from_string(inputs, pipeline)

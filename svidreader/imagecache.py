@@ -53,6 +53,40 @@ class QueuedLoad():
         return self.priority >= other.priority
 
 
+class PriorityThreadPoolNew:
+    def __init__(self, processes=1):
+        from concurrent.futures import ThreadPoolExecutor
+        self.executor = ThreadPoolExecutor(max_workers=processes)
+        self.loadingQueue = queue.PriorityQueue()
+
+    def close(self):
+        self.executor.shutdown(wait=True)
+
+    def submit(self, task, priority=0, future=None):
+        if future is None:
+            future = Future()
+
+        self.loadingQueue.put(QueuedLoad(task, priority=priority, future=future))
+
+        self.executor.submit(self.worker)
+
+        return future
+
+    def worker(self):
+        try:
+            elem = self.loadingQueue.get(block=True, timeout=1)
+            try:
+                res = elem.task()
+                elem.future.set_result(res)
+            except Exception as e:
+                elem.future.set_exception(e)
+
+        except queue.Empty:
+            pass
+
+        except Exception as e:
+            logger.exception("worker error: %s", e)
+
 class PriorityThreadPool(ThreadPool):
     def __init__(self, processes=1):
         super().__init__(processes=processes)
@@ -91,7 +125,13 @@ class FrameStatus(IntEnum):
 
 
 class ImageCache(VideoSupplier):
-    def __init__(self, reader, keyframes=None, maxcount=100, processes:int=1, preload=20, connect_segments=None):
+    def __init__(self,
+                 reader,
+                 keyframes=None,
+                 maxcount=100,
+                 processes:int=1,
+                 preload=20,
+                 connect_segments=None):
         super().__init__(n_frames=len(reader), inputs=(reader,))
         if self.n_frames > 0:
             self.framestatus = np.full(shape=(self.n_frames,), dtype=np.uint8, fill_value=FrameStatus.NOT_CACHED)
@@ -100,15 +140,18 @@ class ImageCache(VideoSupplier):
         self.verbose = True
         self.lock = Lock()
         self.cached = {}
-        self.maxcount = maxcount
+        self.maxcount = int(maxcount)
         self.maxmemsize = 5000000000
         self.curmemsize = 0
         self.th = None
         self.usage_counter = 0
         self.last_read = 0
-        self.num_preload_fwd = preload
-        self.num_preload_bwd = preload
-        self.connect_segments = preload if connect_segments is None else connect_segments
+        self.num_preload_fwd = int(preload)
+        self.num_preload_bwd = int(preload)
+        self.num_threads = int(processes)
+        self.connect_segments = int(preload) if connect_segments is None else connect_segments
+        if processes > 1:
+            self.connect_segments = 0
         self.keyframes = keyframes if keyframes is not None else reader.get_key_indices()
         self.ptp = PriorityThreadPool(processes=processes)
 
@@ -119,6 +162,16 @@ class ImageCache(VideoSupplier):
             self.ptp.close()
             self.ptp = None
         super().close(recursive=recursive)
+
+    def get_effect_name(self):
+        return "cache"
+
+    def get_effect_options(self):
+        # cmax is always emitted: the class default (100) differs from the
+        # parser default (1000).
+        return {"cmax": int(self.maxcount),
+                "num_threads": int(self.num_threads),
+                "preload": int(self.num_preload_bwd)}
 
     def add_to_cache(self, index, data, hash):
         res = self.cached.get(index)
@@ -175,15 +228,23 @@ class ImageCache(VideoSupplier):
             for i in range(begin, index):
                 with self.lock:
                     self.framestatus[i] = FrameStatus.LOADING
-                data = self.inputs[0].read(index=i, force_type=force_type)
-                with self.lock:
-                    self.add_to_cache(i, data, 1 * 7 + index)
+                try:
+                    data = self.inputs[0].read(index=i, force_type=force_type)
+                    with self.lock:
+                        self.add_to_cache(i, data, 1 * 7 + index)
+                except Exception as e:
+                    logger.log(logging.ERROR, f"error reading frame {i}: {e}")
+                    pass
             self.last_read = index - 1
         elif self.last_read + 1 != index:
             logger.log(logging.DEBUG, f'nonsequential read {self.last_read} to {index}')
         with self.lock:
             self.framestatus[index] = FrameStatus.LOADING
-        data = self.inputs[0].read(index=index, force_type=force_type)
+        try:
+            data = self.inputs[0].read(index=index, force_type=force_type)
+        except Exception as e:
+            logger.log(logging.ERROR, f"error reading frame {index}: {e}")
+            data = Exception(f"error reading frame {index}: {e}")
         self.last_read = index
         with self.lock:
             res = self.add_to_cache(index, data, hash=1 * 7 + index)
@@ -209,7 +270,7 @@ class ImageCache(VideoSupplier):
         self.usage_counter += 1
         return res.data
 
-    def read(self, index=None, blocking=True, force_type=np):
+    def read(self, index, blocking=True, force_type=None):
         if index >= self.n_frames:
             raise Exception(f'Out of bounds, frame {index} of {self.n_frames} requested')
         with self.lock:

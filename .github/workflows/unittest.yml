@@ -16,12 +16,11 @@ jobs:
           python -m pip install --upgrade pip
       - name: Install Videoreader
         run: |
+          sudo apt-get update
+          sudo apt install -y libgl1
           pip install .
-          pip install decord tqdm pyyaml pandas av
-          pip install imageio[pyav]
-          pip install opencv-python
+          pip install decord tqdm pyyaml pandas av imageio[pyav] opencv-python
       - name: Test with pytest
         run: |
-          pip install pytest
-          pip install pytest-cov
+          pip install pytest pytest-cov
           pytest -s

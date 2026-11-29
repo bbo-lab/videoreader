@@ -64,6 +64,12 @@ class DownsampleResolution(VideoSupplier):
         super().__init__(n_frames=(reader.n_frames), inputs=(reader,))
         self.factor = factor
 
+    def get_effect_name(self):
+        return "integral_downsample"
+
+    def get_effect_options(self):
+        return {"factor": int(self.factor)}
+
     def read(self, index, force_type=None):
         frame = self.inputs[0].read(index, force_type=force_type)
         if self.factor == 1:

@@ -2,46 +2,70 @@ import numpy as np
 from svidreader.video_supplier import VideoSupplier
 
 import sys
-sys.path.append("/home/paul/git/frame-interpolation")  # adjust path
+sys.path.append("/home/paul/git/frame-interpolation")
 
 
 class FILMInterpolation(VideoSupplier):
     def __init__(
         self,
         reader,
-        model_path,
-        device="cpu"
+        model_path=None,
+        align=64,
+        multiplier=2,
+        block_height=1,
+        block_width=1
     ):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
-
-        import numpy as np
-        import tensorflow as tf
-        from inference.model_inference import ModelInference
-
-        self.model = ModelInference(model_path, None)  # FILM uses TF internally
+        self.interpolator = None
+        self.block_height = block_height
+        self.block_width = block_width
+        self.align = align
+        self.multiplier = multiplier
+        if model_path is None:
+            model_path = "/home/paul/Caesar/google_flow_net/film_net/L1/saved_model/"
+        self.model_path = model_path
         self.cache = (None, None, None)
 
-    def _preprocess(self, img):
+    def get_effect_name(self):
+        return "interpolate"
+
+    def _prep(self, img):
         """
         FILM expects uint8 RGB images.
-        Ensure correct dtype/shape.
         """
-        if img.dtype != np.uint8:
-            img = np.clip(img, 0, 255).astype(np.uint8)
+        #if img.dtype != np.uint8:
+        #    img = np.clip(img, 0, 255).astype(np.uint8)
+        img = img.astype(np.float32) / 255.0
         return img
 
     def _infer(self, img1, img2, t):
         """
-        Direct interpolation (NO flow, NO warp).
+        Core FILM call (matches eval.interpolator_test exactly)
         """
-        return self.model.infer(img1, img2, t)
-
-    def read(self, index, force_type=np):
         import numpy as np
 
-        # exact frame
+        img_batch_1 = np.expand_dims(img1, axis=0)
+        img_batch_2 = np.expand_dims(img2, axis=0)
+        dt_batch = np.array([t], dtype=np.float32)
+        out = self.interpolator(img_batch_1, img_batch_2, dt_batch)
+
+        return out[0]
+
+    def read(self, index, force_type=np):
+        index = index / self.multiplier
         if float(index).is_integer():
+            print("fast return")
             return self.inputs[0].read(int(index), force_type=force_type)
+
+        import numpy as np
+        if self.interpolator is None:
+            from eval import interpolator as interpolator_lib
+
+            self.interpolator = interpolator_lib.Interpolator(
+                model_path=self.model_path,
+                align=self.align,
+                block_shape=[self.block_height, self.block_width],
+            )
 
         i0 = int(np.floor(index))
         alpha = float(index - i0)
@@ -54,9 +78,9 @@ class FILMInterpolation(VideoSupplier):
             img2 = self.inputs[0].read(i0 + 1, force_type=np)
             self.cache = (i0, img1, img2)
 
-        img1 = self._preprocess(img1)
-        img2 = self._preprocess(img2)
+        img1 = self._prep(img1)
+        img2 = self._prep(img2)
 
         out = self._infer(img1, img2, alpha)
 
-        return VideoSupplier.convert(out, force_type)
+        return np.clip(out * 255, 0, 255).astype(np.uint8)

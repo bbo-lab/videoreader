@@ -17,6 +17,17 @@ class ConvertToType(VideoSupplier):
         self.target_type = target_type
         self.target_module = target_module
 
+    def get_effect_name(self):
+        # The parser names are the type names (uint8/uint16/float) or the
+        # module names (numpy/cupy), depending on which argument is set.
+        if self.target_module is not None and self.target_type is None:
+            return self.target_module.__name__
+        if self.target_type is not None and self.target_module is None:
+            if self.target_type in ("uint8", "uint16", "float"):
+                return self.target_type
+            raise NotImplementedError(f"ConvertToType target_type {self.target_type} cannot be represented in a pipeline string")
+        raise NotImplementedError("ConvertToType with neither or both of target_type and target_module set cannot be represented in a pipeline string")
+
     def read(self, index, force_type=None):
         assert force_type is None, f"force_type has to be None, got {force_type}"
         frame = self.inputs[0].read(index=index, force_type=None)

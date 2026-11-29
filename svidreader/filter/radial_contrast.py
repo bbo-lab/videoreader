@@ -32,7 +32,7 @@ class RadialContrast(VideoSupplier):
             sqnorm = nb.jit(RadialContrast.sqnorm(np))
             conv = scipy.ndimage.convolve
             self.xp = np
-        elif self.lib == None or self.lib == 'numpy' or self.lib == 'np':
+        elif self.lib is None or self.lib == 'numpy' or self.lib == 'np':
             import scipy
             sqnorm = RadialContrast.sqnorm(np)
             conv = scipy.ndimage.convolve
@@ -47,6 +47,9 @@ class RadialContrast(VideoSupplier):
             kernel=kernel,
             normalize=normalize,
             full_vector=self.full_vector)
+
+    def get_effect_name(self):
+        return "radial_contrast"
 
     @staticmethod
     def get_convolve(xp,

@@ -12,6 +12,12 @@ class GaussianBlur(VideoSupplier):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
         self.sigma = sigma
 
+    def get_effect_name(self):
+        return "gaussian"
+
+    def get_effect_options(self):
+        return {"sigma": float(self.sigma)}
+
     def read(self, index, force_type=None):
         img = self.inputs[0].read(index=index, force_type=force_type)
         xp = inspect.getmodule(type(img))

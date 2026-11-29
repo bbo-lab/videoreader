@@ -6,6 +6,21 @@ from enum import Enum
 logger = logging.getLogger(__name__)
 
 
+def _format_effect_option(value):
+    """Format an effect option value for use in a pipeline string.
+
+    Strings are wrapped in double quotes with backslash and quote escaped
+    (the parser's unescape restores them). Values must not contain ';'.
+    """
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, str):
+        return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    if isinstance(value, float):
+        return repr(value)
+    return str(value)
+
+
 class ARRAY_MODULE_BEHAVIOR(Enum):
     DEFAULT = 0
     NATIVE = 1
@@ -59,6 +74,21 @@ class VideoSupplier:
                     input.close(recursive=recursive)
         self.inputs = None
 
+    def get_effect_name(self):
+        """The filter name this supplier maps to inside a pipeline string.
+
+        Effects that can be recreated by create_filtergraph_from_string
+        override this; the base implementation raises NotImplementedError
+        for objects that cannot be represented as a pipeline statement."""
+        raise NotImplementedError(f"{type(self).__name__} cannot be represented in a pipeline string")
+
+    def get_effect_options(self):
+        """Return the effect options as a mapping of parser-side option key
+        to value. Values are formatted for a pipeline string by
+        to_pipeline_string and must not contain ';'. The base
+        implementation returns an empty mapping."""
+        return {}
+
     def get_fps(self):
         if self.fps is not None:
             return self.fps
@@ -89,6 +119,85 @@ class VideoSupplier:
 
     def get_data(self, index):
         return self.read(index)
+
+    def to_pipeline_string(self, omit_caches=False):
+        """Serialize this supplier and its upstream dependencies into a
+        pipeline string that create_filtergraph_from_string can reconstruct
+        as an equivalent filter graph.
+
+        Returns (inputs, pipeline_string), where inputs is the list of root
+        readers (objects) to pass to create_filtergraph_from_string. Each
+        statement references its inputs by explicit [label] prefixes and
+        has one explicit output label; statements are in topological order.
+
+        If omit_caches is True, ImageCache nodes, which only speed up
+        reading and don't change the data, are dropped from the string:
+        references to a cache are routed straight to its input. The string
+        may then be empty, meaning the graph consists only of its roots.
+        """
+        if self.inputs is None:
+            raise RuntimeError("to_pipeline_string cannot be called on a closed supplier")
+
+        order = []
+        seen = set()
+
+        def visit(node):
+            if id(node) in seen:
+                return
+            seen.add(id(node))
+            for inp in (node.inputs or ()):
+                visit(inp)
+            order.append(node)
+
+        visit(self)
+
+        if omit_caches:
+            # Imported here to avoid a circular import.
+            from svidreader.imagecache import ImageCache
+            cache_types = (ImageCache,)
+        else:
+            cache_types = ()
+
+        # The leaves of the traversal (no inputs) are the root readers: they
+        # are returned for create_filtergraph_from_string and referenced as
+        # input_N, every other node gets an eN label in topological order.
+        labels = {}
+        root_list = []
+        omitted = set()
+        n_effects = 0
+        for node in order:
+            if not node.inputs:
+                labels[id(node)] = f"input_{len(root_list)}"
+                root_list.append(node)
+            elif cache_types and isinstance(node, cache_types):
+                # Caches don't change the data: route references straight
+                # through to the cache's input.
+                labels[id(node)] = labels[id(node.inputs[0])]
+                omitted.add(id(node))
+            else:
+                labels[id(node)] = f"e{n_effects}"
+                n_effects += 1
+
+        statements = []
+        for node in order:
+            if not node.inputs or id(node) in omitted:
+                # Root readers are passed as inputs, not emitted as
+                # statements; omitted nodes were routed through to their
+                # input.
+                continue
+            name = node.get_effect_name()
+            options = node.get_effect_options()
+            in_labels = [labels[id(inp)] for inp in node.inputs]
+            stmt = " ".join(f"[{l}]" for l in in_labels) + name
+            if options:
+                # The parser splits the effect name from its options at the
+                # first '=' and the options from each other at ':' (so each
+                # option must itself be key=value, or a bare key for None).
+                stmt += "=" + ":".join(k if v is None else f"{k}={_format_effect_option(v)}" for k, v in options.items())
+            stmt += f" [{labels[id(node)]}]"
+            statements.append(stmt)
+
+        return root_list, "; ".join(statements)
 
     def __hash__(self):
         res = hash(self.__class__.__name__)

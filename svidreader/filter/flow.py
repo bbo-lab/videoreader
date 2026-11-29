@@ -7,6 +7,9 @@ class OpticFlow(VideoSupplier):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
         self.cache = (None,None)
 
+    def get_effect_name(self):
+        return "flow"
+
 
     def read(self, index, force_type=np):
         import cv2 as cv

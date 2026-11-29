@@ -21,12 +21,26 @@ class FixOverexposure(VideoSupplier):
         self.mode = "distance"  # Default mode
 
         self.overexposure_boost = int(overexposure_boost)
-        self.max_value = int(max_value)
+        self.max_value = None if max_value is None else int(max_value)
         self.rtol = rtol
-        self.maxiter = maxiter
+        self.maxiter = None if maxiter is None else int(maxiter)
 
         if self.overexposure_boost <= 0:
             raise ValueError("overexposure_boost must be positive")
+
+    def get_effect_name(self):
+        return "fix_overexposure"
+
+    def get_effect_options(self):
+        # overexposure_boost and rtol are always emitted because the parser
+        # defaults differ from the class defaults (boost: 30.0 vs 1.0).
+        options = {"overexposure_boost": float(self.overexposure_boost),
+                   "rtol": float(self.rtol)}
+        if self.max_value is not None:
+            options["max_value"] = int(self.max_value)
+        if self.maxiter is not None:
+            options["maxiter"] = int(self.maxiter)
+        return options
 
     def read(self, index, force_type=None):
         frame = self.inputs[0].read(index=index, force_type=force_type)
