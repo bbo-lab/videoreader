@@ -11,6 +11,30 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+class CcvReader:
+    """Frames of a ccv file from a single imageio (v2) reader that stays open, with the interface that SVidReader
+    uses of imageio's v3 readers."""
+
+    def __init__(self, iio2_reader):
+        self.iio2_reader = iio2_reader
+        self.n_frames = len(iio2_reader)
+
+    def read(self, index, **kwargs):
+        return self.iio2_reader.get_data(int(index))
+
+    def __len__(self):
+        return self.n_frames
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
+    def close(self, recursive=False):
+        self.iio2_reader.close()
+
+
 class SVidReader(VideoSupplier):
     def __init__(self, video, calc_hashes=False, hash_iterator=iter, cache=None):
         video = str(video)
@@ -35,16 +59,19 @@ class SVidReader(VideoSupplier):
             raise FileNotFoundError(f"Video file {self.video} does not exist.")
         self.vprops = iio.improps(self.video, plugin=self.plugin)
         self.mdata = iio.immeta(self.video, plugin=self.plugin, exclude_applied=False)
-        self.reader = iio.imopen(self.video, "r", plugin=self.plugin)
         if video[-4:] == '.ccv':
+            # One reader for the whole lifetime: imageio's v3 interface would open the file anew for every frame
+            # (seek to the start, parse the header, seek to the frame), which is slow on network file systems and
+            # keeps the ccv reader from reading frames ahead in blocks.
             iio2_reader = iio2.get_reader(self.video)
-            self.reader.n_frames = len(iio2_reader)
+            self.reader = CcvReader(iio2_reader)
             self.mdata = iio2_reader.get_meta_data()
             self.mdata["sensor"] = dict(self.mdata["sensor"])
             for key in ["offset", "size"]:
                 self.mdata["sensor"][key] = list(self.mdata["sensor"][key])
             del self.mdata["sensor"]["_io"]
         else:
+            self.reader = iio.imopen(self.video, "r", plugin=self.plugin)
             self.reader.n_frames = self.vprops.shape[0]
             if self.reader.n_frames == 0:
                 duration = self.mdata.get("DURATION")
