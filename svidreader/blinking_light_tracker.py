@@ -8,7 +8,6 @@ class BlinkingLightDetector(VideoSupplier):
         self.cache = {}
         self.stack = {}
         self.foreground = foreground
-        print(scale, window, foreground)
 
     @xp.fuse()
     def gauss(x, y, scale):

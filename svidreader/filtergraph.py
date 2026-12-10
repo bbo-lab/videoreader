@@ -222,10 +222,6 @@ def create_filtergraph_from_string(inputs, pipeline, gui_callback=None, options=
             elif effectname == 'tblend':
                 assert len(curinputs) == 1
                 last = FrameDifference(curinputs[0])
-            elif effectname == 'motioncorrection':
-                assert len(curinputs) == 1
-                from svidreader.filter import motion_correction
-                last = motion_correction.TemplateMatchCorrected(curinputs[0])
             elif effectname == 'reader':
                 assert noinput
                 last = get_reader(effect_options['input'], backend=effect_options.get("backend", "iio"), cache=False)
@@ -294,6 +290,7 @@ def create_filtergraph_from_string(inputs, pipeline, gui_callback=None, options=
                 from svidreader.light_detector import LightDetector
                 last = LightDetector(curinputs[0], mode=effect_options.get('mode', 'blinking'))
             elif effectname == "normalized_contrast":
+                assert len(curinputs) == 1
                 from svidreader.mask_unfocused import NormalizedContrast
                 last = NormalizedContrast(curinputs[0])
             elif effectname == "radial_contrast":
@@ -305,7 +302,7 @@ def create_filtergraph_from_string(inputs, pipeline, gui_callback=None, options=
             elif effectname == "trigger":
                 assert len(curinputs) > 1
                 from svidreader.effects import TriggerEffect
-                last = TriggerEffect(curinputs[0], curinputs[1:]),
+                last = TriggerEffect(curinputs[0], curinputs[1:])
             elif effectname == "alphamask":
                 assert len(curinputs) == 1
                 from svidreader.effects import MaskAlpha
@@ -314,11 +311,6 @@ def create_filtergraph_from_string(inputs, pipeline, gui_callback=None, options=
                 assert len(curinputs) == 1
                 from svidreader.effects import PrintEffect
                 last = PrintEffect(curinputs[0])
-            elif effectname == "midi":
-                assert len(curinputs) == 1
-                from svidreader.midi_sync import MidiSync
-                last = MidiSync(curinputs[0], effect_options.get('input', 0),
-                            effect_options.get('output', 0))
             elif effectname == "convert_colorspace":
                 assert len(curinputs) == 1
                 from svidreader.effects import ConvertColorspace

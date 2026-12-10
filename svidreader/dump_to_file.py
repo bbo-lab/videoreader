@@ -18,7 +18,6 @@ class DumpToFile(VideoSupplier):
                  comment=None,
                  compute_device=1,
                  fps:numbers.Number|None=None,
-                 keep_order:bool|int=False,
                  accept_none="warn",
                  temporary_first=False):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
@@ -47,7 +46,6 @@ class DumpToFile(VideoSupplier):
         self.fps = reader.get_fps() if fps is None else fps
         self.last_index = None
         self.dtype = None
-        self.keep_order = keep_order
         self.opts = opts
         self.writer = writer
         self.makedir = makedir
@@ -63,6 +61,13 @@ class DumpToFile(VideoSupplier):
             self.outputfile = outputfile
         elif outputfile.endswith('.zip'):
             self.type = "zip"
+            # Set up the environment before cv2 is first imported; cv2 reads
+            # OPENCV_IO_ENABLE_OPENEXR at import time.
+            import os
+            os.environ["OPENCV_IO_ENABLE_OPENEXR"] = "1"
+            for k, v in os.environ.items():
+                if k.startswith("QT_") and "cv2" in v:
+                    del os.environ[k]
         elif outputfile.endswith('.png'):
             self.type = "png"
         elif outputfile.endswith(".svg"):
@@ -112,7 +117,10 @@ class DumpToFile(VideoSupplier):
                 self.pipe.stdin.close()
                 self.pipe.wait()
                 self.pipe = None
-            if self.outputfile != self.outputfile_tmp and self.temporary_first:
+            # Only the zip writer writes to the temporary file; all other
+            # writers write directly to self.outputfile, so a rename would
+            # clobber the real output with an empty temp file.
+            if self.temporary_first and self.type == "zip":
                 import os
                 os.rename(self.outputfile_tmp.name, self.outputfile)
 
@@ -162,7 +170,6 @@ class DumpToFile(VideoSupplier):
                         raise ValueError(f"Unsupported image shape: {img.shape}")
 
                     buffer = io.BytesIO()
-                    print("Write with openexr")
                     file = OpenEXR.File(
                         {
                             "compression": OpenEXR.PIZ_COMPRESSION,
@@ -182,7 +189,6 @@ class DumpToFile(VideoSupplier):
                     return imagecodecs.exr_encode(img)
 
             except Exception as e:
-                print(e)
                 logger.log(logging.WARNING, f"Failed to encode image with {writer}: {e}")
                 continue
 
@@ -244,7 +250,6 @@ class DumpToFile(VideoSupplier):
                             "-strict", "experimental",
                             "-level", "3",
                         ]
-                        print(output_params)
                         self.output = ffmpeg.write_frames(
                             self.outputfile,
                             size=(self.shape[1], self.shape[0]),
@@ -305,18 +310,14 @@ class DumpToFile(VideoSupplier):
             elif not self.accept_none:
                 raise Exception(f"Got None data for frame {index} in DumpToFile")
         elif self.type == "csv":
-            if self.mapkeys is None and isinstance(data, dict):
+            if not isinstance(data, dict):
+                raise TypeError(f"CSV output requires dict data, got {type(data)} for frame {index}")
+            if self.mapkeys is None:
                 self.mapkeys = data.keys()
                 self.output.write(f"index {' '.join(self.mapkeys)} \n")
             self.output.write(f"{index} {' '.join([str(data[k]) for k in self.mapkeys])} \n")
         elif self.type == "zip":
-            import os
-            os.environ["OPENCV_IO_ENABLE_OPENEXR"] = "1"
             import cv2
-            for k, v in os.environ.items():
-                if k.startswith("QT_") and "cv2" in v:
-                    del os.environ[k]
-
             import zipfile
             import yaml
             if self.output is None:
@@ -345,7 +346,9 @@ class DumpToFile(VideoSupplier):
                     encode_param = [cv2.IMWRITE_EXR_COMPRESSION,cv2.IMWRITE_EXR_COMPRESSION_PIZ]
                 if index % self.keyframes != 0:
                     out_data = np.copy(out_data)
-                    out_data -= self.inputs[0].read(index=(index // self.keyframes) * self.keyframes)
+                    out_data -= VideoSupplier.convert(
+                        self.inputs[0].read(index=(index // self.keyframes) * self.keyframes),
+                        module=np)
                     out_data += 127
                 with self.l:
                     image_encoded = DumpToFile.encode_image(out_data, filetype, encode_param)
@@ -378,7 +381,7 @@ class DumpToFile(VideoSupplier):
                     elif encoder == 'h264_nvenc':
                         codec = ['-i', '-', '-an', '-vcodec', 'h264_nvenc']
                     elif encoder == '264_vaapi':
-                        codec = ['-hwaccel', 'vaapi' '-hwaccel_output_format', 'hevc_vaapi', '-vaapi_device',
+                        codec = ['-hwaccel', 'vaapi', '-hwaccel_output_format', 'hevc_vaapi', '-vaapi_device',
                                  '/dev/dri/renderD128', '-i',
                                  '-', '-an', '-c:v', 'hevc_vaapi']
                     elif encoder == 'uncompressed':
@@ -413,7 +416,8 @@ class DumpToFile(VideoSupplier):
                     logger.log(logging.INFO, f"{' '.join(command)}")
                     self.pipe = sp.Popen(command, stdin=sp.PIPE, stderr=sp.STDOUT, bufsize=2*20, preexec_fn=os.setpgrp)
                 assert self.shape == data.shape
-                assert data.dtype == np.uint8
+                if data.dtype != np.uint8:
+                    raise ValueError(f"ffmpeg_movie writer expects uint8 data, got {data.dtype}")
                 self.pipe.stdin.write(data.tobytes())
                 self.pipe.stdin.flush()
         else:

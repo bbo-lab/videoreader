@@ -94,7 +94,6 @@ class InterpolateCV(VideoSupplier):
             current,
             -(1.0 - alpha) * flow
         )
-        print(alpha)
         result = (
             (1.0 - alpha) * prev_warped.astype(np.float32)
             + alpha * curr_warped.astype(np.float32)

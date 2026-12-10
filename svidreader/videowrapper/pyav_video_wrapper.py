@@ -14,7 +14,7 @@ class PyAvVideoReader(VideoSupplier):
         if hwaccel is not None:
             hwaccel_kwargs = {
                 "device_type": hwaccel,
-                "allow_software_fallback": False,
+                "allow_software_fallback": True,
             }
 
             if hwaccel_device is not None:
@@ -75,10 +75,12 @@ class PyAvVideoReader(VideoSupplier):
             / self.stream.time_base
         )
 
+        # Note: any_frame=True would disable the backward flag in recent
+        # pyav versions, making the seek land on the keyframe *after* the
+        # target instead of on or before it.
         self.container.seek(
             timestamp,
             stream=self.stream,
-            any_frame=True,
             backward=True
         )
 
@@ -126,4 +128,7 @@ class PyAvVideoReader(VideoSupplier):
         }
 
     def close(self, recursive=False):
-        self.container.close()
+        if getattr(self, "container", None) is not None:
+            self.container.close()
+            self.container = None
+        super().close(recursive=recursive)

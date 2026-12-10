@@ -137,7 +137,6 @@ class MatplotlibViewer(VideoSupplier):
                     #svg_size = svg_renderer.defaultSize()
                     import PyQt6.QtCore
                     svg_size = PyQt6.QtCore.QSize(2048,2048)
-                    print(svg_size)
                     self.svg_image = QImage(svg_size, QImage.Format_ARGB32)
                     self.svg_image.fill(0)  # Transparent background
                     self.svg_painter = QPainter(self.svg_image)
@@ -177,7 +176,6 @@ class MatplotlibViewer(VideoSupplier):
                         coords = (mouse_point.x(), mouse_point.y())
                         if self.limit_coords is not None:
                             coords = np.asarray(coords) % self.limit_coords
-                        print(f'{self.frame}: [{coords[0]:.2f}, {coords[1]:.2f}]')
                         match str(self.comboBoxCopyToClipboard.currentText()):
                             case 'Coordinate':
                                 import pyperclip
