@@ -5,7 +5,10 @@ from svidreader.video_supplier import VideoSupplier
 import os
 import zipfile
 import yaml
+import logging
 from threading import Lock
+
+logger = logging.getLogger(__name__)
 
 
 def probe_width(data, min_width=2, max_width=None):
@@ -74,6 +77,70 @@ def unpack_10bit_to_16bit_fast(packed_data):
     packed_bits = packed_bits.reshape(-1, 10)
     unpacked = np.packbits(packed_bits, axis=-1, bitorder='little').view(np.uint16)
     return unpacked
+
+
+# Once cv2's PNG decode fails once, it keeps failing for the rest of the
+# process in the environment where the bug was observed (py3.10 CI runner):
+# cv2's libpng reports "bad parameters to zlib" because the freshly
+# allocated libpng zstream state is corrupted (inflateInit fails its state
+# check). The image bytes are valid; only the cv2/libpng heap is broken.
+# So remember the failure and let Pillow handle the remaining frames.
+_cv2_png_broken = False
+
+
+def _decode_image_bytes(buf, name):
+    """
+    Decode an image from archive bytes.
+
+    Decoders are tried in the order cv2, Pillow, imagecodecs so that a
+    decoder failure does not make the whole archive unreadable; the bytes
+    may still be perfectly valid (see the note on _cv2_png_broken).
+    """
+    global _cv2_png_broken
+    if not _cv2_png_broken:
+        import cv2
+        try:
+            res = cv2.imdecode(np.frombuffer(buf, np.uint8), cv2.IMREAD_UNCHANGED)
+            if res is not None:
+                if res.ndim == 3:
+                    if res.shape[-1] == 3:
+                        res = cv2.cvtColor(res, cv2.COLOR_BGR2RGB)
+                    elif res.shape[-1] == 4:
+                        res = cv2.cvtColor(res, cv2.COLOR_BGRA2RGBA)
+                return res
+            _cv2_png_broken = True
+            logger.log(logging.WARNING, f"cv2.imdecode returned None for {name!r}, falling back to Pillow")
+        except Exception as e:
+            _cv2_png_broken = True
+            logger.log(logging.WARNING, f"cv2 failed to decode {name!r}: {e}")
+    try:
+        import io
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(buf))
+        if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+            img = img.convert("RGBA")
+        else:
+            img = img.convert("RGB")
+        return np.array(img)
+    except Exception as e:
+        logger.log(logging.WARNING, f"Pillow failed to decode {name!r}: {e}")
+    try:
+        import imagecodecs
+    except ImportError as e:
+        raise ValueError(f"Could not decode {name!r}: cv2 and Pillow both failed and imagecodecs is not installed") from e
+    lower = name.lower()
+    if lower.endswith(".png"):
+        return imagecodecs.pngdecode(buf)
+    if lower.endswith((".jpg", ".jpeg")):
+        return imagecodecs.jpegdecode(buf)
+    if lower.endswith(".exr"):
+        return imagecodecs.exr_decode(buf)
+    if lower.endswith((".tif", ".tiff")):
+        return imagecodecs.tiffdecode(buf)
+    if lower.endswith(".bmp"):
+        return imagecodecs.bmpdecode(buf)
+    raise ValueError(f"Could not decode {name!r}: no available decoder handles this format")
 
 
 #Enum for possible image types, tif, zip, raw
@@ -189,23 +256,14 @@ class ImageRange(VideoSupplier):
             else:
                 frame_name = index
             try:
-                os.environ["OPENCV_IO_ENABLE_OPENEXR"] = "1"
-                import cv2
                 with self.mutex:
                     info = self.zipfile.getinfo(frame_name)
                     buf = self.zipfile.read(info)
-                if frame_name.endswith("svg"):
-                    return buf.decode("utf-8")
-                np_buf = np.frombuffer(buf, np.uint8)
-                res = cv2.imdecode(np_buf, cv2.IMREAD_UNCHANGED)
-                if res.ndim == 3:
-                    if res.shape[-1] == 3:
-                        res = cv2.cvtColor(res, cv2.COLOR_BGR2RGB)
-                    elif res.shape[-1] == 4:
-                        res = cv2.cvtColor(res, cv2.COLOR_BGRA2RGBA)
-                return res
             except Exception as e:
-                raise zipfile.BadZipFile(f"Cannot read file {self.folder_file}") from e
+                raise zipfile.BadZipFile(f"Cannot read file {frame_name} from {self.folder_file}") from e
+            if frame_name.endswith("svg"):
+                return buf.decode("utf-8")
+            return _decode_image_bytes(buf, frame_name)
         return imageio.imread(self.frames[index])
 
     def read(self, index, force_type=None):
