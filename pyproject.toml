@@ -21,6 +21,11 @@ dependencies = ["imageio", "bbo_ccvtools", "av", "numpy", "scipy", "pyyaml", "pa
 [project.urls]
 Homepage = "https://github.com/bbo-lab/videoreader"
 
+[tool.pytest.ini_options]
+# Keep test collection deterministic: only run the packaged test suite,
+# never stray WIP or build-artifact test files found elsewhere in the tree.
+testpaths = ["svidreader/testing"]
+
 [tool.hatch.version]
 path = "svidreader/__init__.py"
 
