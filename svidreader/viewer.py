@@ -268,7 +268,7 @@ class MatplotlibViewer(VideoSupplier):
             raise Exception(f'Backend {backend} not known')
         self.pipe = None
 
-    def read(self, index,source=None, force_type=np):
+    def read(self, index,source=None, force_type=None):
         self.frame = index
         img = VideoSupplier.convert(self.inputs[0].read(index, force_type=force_type), np)
         if self.backend == "opencv":

@@ -12,7 +12,7 @@ class MotionBlur(VideoSupplier):
         super().__init__(n_frames=inputs[0].n_frames, inputs=inputs)
         self.weights = weights
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         result = None
         for idx, w in enumerate(self.weights):
             tmp = w * self.inputs.read(index + idx, force_type=force_type)
@@ -30,9 +30,9 @@ class Image2Text(VideoSupplier):
     def get_effect_name(self):
         return "image2text"
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         import pytesseract
-        img = self.inputs[0].read(index=index, force_type=force_type)
+        img = self.inputs[0].read(index=index, force_type=np)
         return pytesseract.image_to_string(img, config='digits').strip()
 
 
@@ -44,7 +44,7 @@ class PixelCorrection(VideoSupplier):
     def get_effect_name(self):
         return "pixel_correction"
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         key_indices = np.copy(self.inputs[0].get_key_indices())
         nth_keyframe = np.searchsorted(key_indices, index, side="right")
         xp = force_type
@@ -56,6 +56,8 @@ class PixelCorrection(VideoSupplier):
             lastframe = key_indices[nth_keyframe] if nth_keyframe < len(key_indices) else len(self.inputs[0])
             for i in range(firstframe, lastframe):
                 image = self.inputs[0].read(index=i, force_type=force_type)
+                if xp is None:
+                    xp = VideoSupplier.get_array_module(image)
                 image = image.astype(xp.uint16)
                 if i == index:
                     res = image
@@ -71,6 +73,8 @@ class PixelCorrection(VideoSupplier):
             self.cache = {firstframe: correction}
         else:
             res = self.inputs[0].read(index, force_type=force_type)
+            if xp is None:
+                xp = VideoSupplier.get_array_module(res)
         res = res - correction
         return xp.clip(res, 0, 255).astype(xp.uint8)
 
@@ -86,7 +90,7 @@ class Arange(VideoSupplier):
     def get_effect_options(self):
         return {"ncols": int(self.ncols)}
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         if force_type is None:
             force_type = np
         grid = [[]]
@@ -115,7 +119,7 @@ class Concatenate(VideoSupplier):
     def get_effect_name(self):
         return "concatenate"
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         iinput = np.searchsorted(self.videostarts, index, side='right') - 1
         index = index - self.videostarts[iinput]
         return self.inputs[iinput].read(index, force_type=force_type)
@@ -128,7 +132,7 @@ class MarkBorder(VideoSupplier):
     def get_effect_name(self):
         return "border"
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         image = self.inputs[0].read(index, force_type=force_type)
         if force_type is None:
             force_type = np
@@ -162,8 +166,10 @@ class ConvertColorspace(VideoSupplier):
     def get_effect_options(self):
         return {"source": self.source, "destination": self.destination}
 
-    def read(self, index, force_type=np):
-        return self.functional(self.inputs[0].read(index, force_type=force_type), force_type=force_type)
+    def read(self, index, force_type=None):
+        img = self.inputs[0].read(index, force_type=force_type)
+        xp = force_type if force_type is not None else VideoSupplier.get_array_module(img)
+        return self.functional(img, force_type=xp)
 
     @staticmethod
     def rgb2hsv(rgb, xp):
@@ -238,7 +244,7 @@ class Crop(VideoSupplier):
             return {"size": f"{int(self.width)}x{int(self.height)}"}
         return {"rect": f"{int(self.x)}x{int(self.y)}x{int(self.width)}x{int(self.height)}"}
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         last = self.last
         if last[0] == index:
             return VideoSupplier.convert(last[1], force_type)
@@ -266,7 +272,7 @@ class Functional(VideoSupplier):
         self.add_index = 'index' in arguments.args
         self.add_force_type = 'force_type' in arguments.args
 
-    def read(self, index, force_type=np, **args):
+    def read(self, index, force_type=None, **args):
         if self.add_index:
             args['index'] = index
         if self.add_force_type:
@@ -296,7 +302,7 @@ class ArrayReader(VideoSupplier):
         super().__init__(len(data), ())
         self.data = data
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         return VideoSupplier.convert(self.data[index], force_type)
 
 
@@ -308,7 +314,7 @@ class GenImage(VideoSupplier):
         self.grid = np.meshgrid(np.linspace(-1, 1, self.width), np.linspace(-1,1,self.height))
         self.exp = compile(expression, '<string>', 'exec')
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         args = {
             'index':index,
             'normgrid':self.grid
@@ -330,8 +336,8 @@ class MaskAlpha(VideoSupplier):
         # must always be emitted, even for the default figure.
         return {"mask": self.figure}
 
-    def read(self, index, force_type=np):
-        img = self.inputs[0].read(index=index, force_type=force_type)
+    def read(self, index, force_type=None):
+        img = self.inputs[0].read(index=index, force_type=np)
         if self.figure == "circle":
             mgrid = np.meshgrid(np.linspace(-1,1,img.shape[0]), np.linspace(-1,1,img.shape[1]))
             mask = (np.sum(np.square(mgrid), axis=0) < 1).astype(np.uint8) * 255
@@ -344,7 +350,7 @@ class MaskAlpha(VideoSupplier):
                 raise Exception(f"Image with shape {img.shape} not supported")
         else:
             raise Exception(f"Figure {self.figure} not known")
-        return img
+        return VideoSupplier.convert(img, force_type)
 
 class Math(VideoSupplier):
     def __init__(self, reader, expression, library=None):
@@ -442,13 +448,13 @@ class Plot(VideoSupplier):
     def __init__(self, reader):
         super().__init__(n_frames=reader.n_frames, inputs=(reader,))
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         import cv2
-        img = self.inputs[0].read(index=index, force_type=force_type)
+        img = self.inputs[0].read(index=index, force_type=np)
         data = self.inputs[1].read(index=index, force_type=force_type)
         img = np.copy(img)
         cv2.circle(img, (data['x'], data['y']), 2, (255, 0, 0), data['c'])
-        return img
+        return VideoSupplier.convert(img, force_type)
 
 
 class Scale(VideoSupplier):
@@ -462,9 +468,9 @@ class Scale(VideoSupplier):
     def get_effect_options(self):
         return {"scale": float(self.scale)}
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         lib = "cv"
-        img = self.inputs[0].read(index=index, force_type=force_type)
+        img = self.inputs[0].read(index=index, force_type=np)
         output_shape = (int(img.shape[0] * self.scale), int(img.shape[1] * self.scale))
         if lib == "skimage":
             from skimage.transform import resize
@@ -474,7 +480,7 @@ class Scale(VideoSupplier):
             resized = cv2.resize(img, output_shape[::-1])
         else:
             raise Exception(f"Library {lib} not known")
-        return resized
+        return VideoSupplier.convert(resized, force_type)
 
 
 def read_numbers(filename):
@@ -558,7 +564,7 @@ class PermutateFrames(VideoSupplier):
             options["destination"] = self.destination
         return options
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         if index in self.permutation if isinstance(self.permutation, dict) else 0 <= index < len(self.permutation):
             return self.inputs[0].read(index=self.permutation[index], force_type=force_type)
         return self.invalid_action(index)
@@ -571,7 +577,7 @@ class BgrToGray(VideoSupplier):
     def get_effect_name(self):
         return "bgr2gray"
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         img = self.inputs[0].read(index=index // 3, force_type=force_type)
         return img[:, :, [index % 3]]
 
@@ -583,8 +589,8 @@ class GrayToBgr(VideoSupplier):
     def get_effect_name(self):
         return "gray2bgr"
 
-    def read(self, index, force_type=np):
-        return np.dstack([self.inputs[0].read(index=index * 3 + i, force_type=force_type) for i in range(3)])
+    def read(self, index, force_type=None):
+        return VideoSupplier.convert(np.dstack([self.inputs[0].read(index=index * 3 + i, force_type=np) for i in range(3)]), force_type)
 
 
 class ChangeFramerate(VideoSupplier):
@@ -598,7 +604,7 @@ class ChangeFramerate(VideoSupplier):
     def get_effect_options(self):
         return {"factor": float(self.factor)}
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         return self.inputs[0].read(int(np.round(index * self.factor)), force_type=force_type)
 
 
@@ -609,7 +615,7 @@ class PrintEffect(VideoSupplier):
     def get_effect_name(self):
         return "print"
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         frame = self.inputs[0].read(index=index, force_type=force_type)
         print(frame)
         return frame
@@ -621,7 +627,7 @@ class TriggerEffect(VideoSupplier):
     def get_effect_name(self):
         return "trigger"
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         result = self.inputs[0].read(index=index, force_type=force_type)
         for i in range(1, len(self.inputs)):
             self.inputs[i].read(index=index, force_type=force_type)
@@ -643,7 +649,7 @@ class ConstFrame(VideoSupplier):
     def get_effect_options(self):
         return {"frame": int(self.frame)}
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         if self.img is None:
             self.img = self.inputs[0].read(self.frame, force_type=force_type)
         return VideoSupplier.convert(self.img, force_type)
@@ -653,7 +659,7 @@ class FrameDifference(VideoSupplier):
     def __init__(self, reader):
         super().__init__(n_frames=reader.n_frames - 1, inputs=(reader,))
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         return 128 + self.inputs[0].read(index=index + 1, force_type=force_type) - self.inputs[0].read(index=index,
                                                                                                        force_type=force_type)
 
@@ -667,8 +673,8 @@ class Reduction(VideoSupplier):
         self.num_frames = 0
         self.mutex = Lock()
 
-    def read(self, index, force_type=np):
-        img = self.inputs[0].read(index=index, force_type=force_type)
+    def read(self, index, force_type=None):
+        img = self.inputs[0].read(index=index, force_type=np)
         with self.mutex:
             if self.result is None:
                 self.result = img.astype(np.float32)
@@ -676,7 +682,7 @@ class Reduction(VideoSupplier):
                 match self.operation:
                     case "add": self.result += img
             self.num_frames += 1
-        return self.result
+        return VideoSupplier.convert(self.result, force_type)
 
     def get_result(self):
         return self.result / self.num_frames
@@ -701,7 +707,7 @@ class Overlay(VideoSupplier):
             return value
         return {"x": normalize(self.x), "y": normalize(self.y)}
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         img = self.inputs[0].read(index=index, force_type=force_type)
         overlay = self.inputs[1].read(index=self.overlay_index(index),
                                       force_type=force_type)

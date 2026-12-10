@@ -182,7 +182,7 @@ class SVidReader(VideoSupplier):
                 self.hash = int(hash_fun.hexdigest(), 16)
             return self.hash
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         tmp = self.get_data(fr_idx = index)
         if len(tmp.shape) == 2:
             tmp = tmp[:,:,np.newaxis]

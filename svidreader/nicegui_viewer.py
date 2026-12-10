@@ -57,7 +57,7 @@ class NiceGUIViewer(VideoSupplier):
 
     # ---------------- Core ----------------
 
-    def read(self, index, source=None, force_type=np):
+    def read(self, index, source=None, force_type=None):
         self.frame = int(np.clip(index, 0, self.n_frames - 1))
 
         img = VideoSupplier.convert(

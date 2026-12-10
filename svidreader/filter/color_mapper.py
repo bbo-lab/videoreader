@@ -124,7 +124,7 @@ class ColorMapper(VideoSupplier):
             names=None):
         return ColorMapperFunctional(names=names, source_colors=source_colors, destination_colors=destination_colors)
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         current = self.inputs[0].read(index=index, force_type=np)
         current = self.map_colors(current)
-        return current
+        return VideoSupplier.convert(current, force_type)

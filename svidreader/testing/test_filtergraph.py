@@ -11,7 +11,7 @@ class DummyIndexVideo(VideoSupplier):
     def __init__(self, num_frames=10):
         super().__init__(num_frames, ())
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         return VideoSupplier.convert(np.full(shape=(1, 1, 1), fill_value=index), force_type)
 
 

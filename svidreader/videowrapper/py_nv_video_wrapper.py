@@ -68,7 +68,7 @@ class PyNvVideoCodecReader(VideoSupplier):
 
         return np.asarray(indices, dtype=int)
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         index = int(index)
 
         if index < 0 or index >= self.n_frames:
@@ -99,7 +99,7 @@ class PyNvVideoCodecReader(VideoSupplier):
 
         return VideoSupplier.convert(frame, force_type)
 
-    def read_batch(self, indices, force_type=np):
+    def read_batch(self, indices, force_type=None):
         indices = np.asarray(indices, dtype=int)
 
         if np.any(indices < 0) or np.any(indices >= self.n_frames):

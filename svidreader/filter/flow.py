@@ -11,7 +11,7 @@ class OpticFlow(VideoSupplier):
         return "flow"
 
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         import cv2 as cv
         cache = self.cache
         if cache[0] == index:

@@ -208,7 +208,7 @@ class ImageRange(VideoSupplier):
                 raise zipfile.BadZipFile(f"Cannot read file {self.folder_file}") from e
         return imageio.imread(self.frames[index])
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         res = self.read_impl(index)
         if isinstance(res, str):
             return res

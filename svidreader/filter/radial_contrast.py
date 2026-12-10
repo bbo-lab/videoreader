@@ -116,7 +116,7 @@ class RadialContrast(VideoSupplier):
 
         return f
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         img = self.inputs[0].read(index=index, force_type=self.xp)
         img = self.xp.asarray(img, dtype=self.xp.float32)
         img = self.convolve(img)

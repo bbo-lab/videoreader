@@ -51,7 +51,7 @@ class FILMInterpolation(VideoSupplier):
 
         return out[0]
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         index = index / self.multiplier
         if float(index).is_integer():
             return self.inputs[0].read(int(index), force_type=force_type)

@@ -17,7 +17,7 @@ class Uint8IndexVideo(VideoSupplier):
         super().__init__(num_frames, ())
         self.shape = shape
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         arr = np.full(shape=self.shape, fill_value=index, dtype=np.uint8)
         return VideoSupplier.convert(arr, force_type)
 
@@ -26,7 +26,7 @@ class FloatVideo(VideoSupplier):
     def __init__(self, num_frames=3):
         super().__init__(num_frames, ())
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         arr = np.full(shape=(2, 2), fill_value=index, dtype=np.float32)
         return VideoSupplier.convert(arr, force_type)
 

@@ -62,7 +62,7 @@ class PyAvVideoReader(VideoSupplier):
     def get_key_indices(self):
         return np.arange(self.stream.frames)
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
 
         if index < 0 or index >= self.n_frames:
             raise IndexError(index)
