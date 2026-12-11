@@ -1,10 +1,38 @@
 import hashlib
+from copy import deepcopy
+
 import imageio.v3 as iio
 import imageio.v2 as iio2
+import os
 import numpy as np
 from svidreader.video_supplier import VideoSupplier
 from svidreader.imagecache import ImageCache
-from ccvtools import rawio
+import logging
+logger = logging.getLogger(__name__)
+
+
+class CcvReader:
+    """Frames of a ccv file from a single imageio (v2) reader that stays open, with the interface that SVidReader
+    uses of imageio's v3 readers."""
+
+    def __init__(self, iio2_reader):
+        self.iio2_reader = iio2_reader
+        self.n_frames = len(iio2_reader)
+
+    def read(self, index, **kwargs):
+        return self.iio2_reader.get_data(int(index))
+
+    def __len__(self):
+        return self.n_frames
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
+    def close(self, recursive=False):
+        self.iio2_reader.close()
 
 
 class SVidReader(VideoSupplier):
@@ -20,27 +48,50 @@ class SVidReader(VideoSupplier):
         self.hash = None
 
         if video[-4:] == '.ccv':
+            # This import is needed for imageio to read ccv files, even though it is not used directly.
+            from ccvtools import rawio
             self.plugin = None
 
         pipe = self.video.find("|")
         if pipe >= 0:
             self.video = self.video[0:pipe]
+        if not os.path.exists(self.video):
+            raise FileNotFoundError(f"Video file {self.video} does not exist.")
         self.vprops = iio.improps(self.video, plugin=self.plugin)
         self.mdata = iio.immeta(self.video, plugin=self.plugin, exclude_applied=False)
-        self.reader = iio.imopen(self.video, "r", plugin=self.plugin)
         if video[-4:] == '.ccv':
+            # One reader for the whole lifetime: imageio's v3 interface would open the file anew for every frame
+            # (seek to the start, parse the header, seek to the frame), which is slow on network file systems and
+            # keeps the ccv reader from reading frames ahead in blocks.
             iio2_reader = iio2.get_reader(self.video)
-            self.reader.n_frames = len(iio2_reader)
+            self.reader = CcvReader(iio2_reader)
             self.mdata = iio2_reader.get_meta_data()
+            self.mdata["sensor"] = dict(self.mdata["sensor"])
+            for key in ["offset", "size"]:
+                self.mdata["sensor"][key] = list(self.mdata["sensor"][key])
+            del self.mdata["sensor"]["_io"]
         else:
-           self.reader.n_frames = self.vprops.shape[0]
+            self.reader = iio.imopen(self.video, "r", plugin=self.plugin)
+            self.reader.n_frames = self.vprops.shape[0]
+            if self.reader.n_frames == 0:
+                duration = self.mdata.get("DURATION")
+                fps = self.mdata.get("fps")
+
+                if duration and fps:
+                    h, m, s = duration.split(":")
+                    total_seconds = int(h) * 3600 + int(m) * 60 + float(s)
+                    self.reader.n_frames = int(round(total_seconds * fps))
+                else:
+                    # Fallback: count manually (slower)
+                    count = 0
+                    for _ in self.reader:
+                        count += 1
+                    self.reader.n_frames = count
         if cache is None:
-            def get_key_indices():
-                return None
-            self.reader.get_key_indices = get_key_indices
+            self.reader.get_key_indices = lambda : None
             self.reader = ImageCache(self.reader, maxcount=500)
         elif cache != False:
-            cache.reader = reader
+            cache.inputs = (self.reader,)
             self.reader = cache
 
         if pipe >= 0:
@@ -68,7 +119,10 @@ class SVidReader(VideoSupplier):
     def __del__(self):
         self.close()
 
-    def close(self):
+    def get_fps(self):
+        return self.mdata.get("fps")
+
+    def close(self, recursive=False):
         self.reader.close()
 
     def get_data(self, fr_idx):
@@ -88,15 +142,15 @@ class SVidReader(VideoSupplier):
         tries = 0
         while imghash != fr_hash:
             cur_fr_idx = self.hashes.index(imghash)
-            print(f"SVidReader: Wanted {fr_idx}, tryed {requ_idx}, got {cur_fr_idx},", end="")
+            logger.log(logging.WARNING, f"SVidReader: Wanted {fr_idx}, tryed {requ_idx}, got {cur_fr_idx},")
             self.has_issues = True
             if tries > 5:
-                print("quitting")
+                logger.log(logging.ERROR, "quitting")
                 raise FrameNotFoundError()
             tries += 1
 
             requ_idx = requ_idx + fr_idx - cur_fr_idx
-            print(f"try {requ_idx}")
+            logger.log(logging.WARNING, f"try {requ_idx}")
 
             img = self.reader.read(index=requ_idx)
             imghash = hashlib.md5(img).hexdigest()
@@ -128,17 +182,17 @@ class SVidReader(VideoSupplier):
                 self.hash = int(hash_fun.hexdigest(), 16)
             return self.hash
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         tmp = self.get_data(fr_idx = index)
         if len(tmp.shape) == 2:
             tmp = tmp[:,:,np.newaxis]
         return VideoSupplier.convert(tmp, force_type)
 
     def improps(self):
-        return self.vprops
+        return deepcopy(self.vprops)
 
     def get_meta_data(self):
-        return self.mdata
+        return deepcopy(self.mdata)
 
     def __len__(self):
         return self.n_frames

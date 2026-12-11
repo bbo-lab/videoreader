@@ -4,11 +4,11 @@ on: [push]
 
 jobs:
   build:
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v1
+      - uses: actions/checkout@v4
       - name: Set up Python
-        uses: actions/setup-python@v2
+        uses: actions/setup-python@v5
         with:
           python-version: '3.10'
       - name: Install dependencies
@@ -16,11 +16,11 @@ jobs:
           python -m pip install --upgrade pip
       - name: Install Videoreader
         run: |
+          sudo apt-get update
+          sudo apt install -y libgl1
           pip install .
-          pip install decord
-          pip install imageio[pyav]
+          pip install decord tqdm opencv-python "imageio[ffmpeg]"
       - name: Test with pytest
         run: |
           pip install pytest
-          pip install pytest-cov
           pytest -s

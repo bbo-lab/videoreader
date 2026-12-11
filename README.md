@@ -1,9 +1,14 @@
 # videoreader
-Videoreader, currently a pyav v3 wrapper, with the following features:
 
- - Reading CCV-Files
+Video reader with swappable backend wrappers and a pipelined
+filter-graph structure to process video frames.
+
+Features:
+
+ - Multiple decoding backends (imageio, pyav, decord, PyNvVideoCodec)
+ - Reading of CCV-Files and image sequences (directories, `.zip`, `.tif`, `.raw`)
  - Preemptive cached video access
- - Simoultanous threaded reading of multiple video files
+ - Simultaneous threaded reading of multiple video files
  - Effects applied by a pipelined graph-structure
 
 ### Syntax

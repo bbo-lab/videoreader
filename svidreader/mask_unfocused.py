@@ -50,7 +50,7 @@ class NormalizedContrast(VideoSupplier):
         return f
 
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         img = self.inputs[0].read(index=index, force_type=self.xp)
         img = self.xp.asarray(img, dtype=self.xp.float32)
         img = self.xp.square(img)
@@ -63,7 +63,7 @@ class NormalizedContrast(VideoSupplier):
         contrast = contrast.astype(self.xp.uint8)
         return VideoSupplier.convert(contrast, force_type)
 
-    def read_(self, index, force_type=np):
+    def read_(self, index, force_type=None):
         img = self.inputs[0].read(index=index, force_type=self.xp)
         img = self.xp.asarray(img, dtype=self.xp.float32)
         img_blurred = self.convolve(img)

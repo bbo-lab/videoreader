@@ -46,7 +46,6 @@ class VideoScraper(VideoSupplier):
 
                         logits_per_image, logits_per_text = self.model(image, self.text)
                         probs = logits_per_image.softmax(dim=-1).cpu().numpy()
-                        print(probs)
                         probs *= 0.25
                         if self.overlay:
                             result[
@@ -63,5 +62,4 @@ class VideoScraper(VideoSupplier):
 
                 logits_per_image, logits_per_text = self.model(image, self.text)
                 probs = logits_per_image.softmax(dim=-1).cpu().numpy()
-        print("Label probs:", probs)
         return img

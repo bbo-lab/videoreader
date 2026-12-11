@@ -62,7 +62,7 @@ class LightDetector(VideoSupplier):
             return data.astype(xp.uint8)
         return normalize_impl
 
-    def read(self, index, force_type=np):
+    def read(self, index, force_type=None):
         import cupy as cp
         xp = cp
         if index in self.cache:
