@@ -7,6 +7,31 @@ import inspect
 logger = logging.getLogger(__name__)
 from typing import Callable, Optional, Any
 
+
+def _is_index_array(index):
+    """True if index is a (1-D or higher) integer array of frame indices."""
+    if isinstance(index, (int, np.integer)):
+        return False
+    arr = np.asarray(index)
+    return arr.ndim >= 1 and arr.dtype.kind in "iu"
+
+
+def _as_index_array(index):
+    """Normalize an array of frame indices to a 1-D integer ndarray."""
+    return np.atleast_1d(np.asarray(index, dtype=int))
+
+
+def _loop_read(self, index, force_type=None):
+    """Fallback for effects that cannot process a batch of frames: read each
+    index individually and stack the results (a plain list when the results
+    are not stackable, e.g. dicts or strings)."""
+    results = [self.read(int(i), force_type=force_type) for i in _as_index_array(index)]
+    try:
+        return np.stack(results)
+    except (TypeError, ValueError):
+        return results
+
+
 class MotionBlur(VideoSupplier):
     def __init__(self, inputs, weights):
         super().__init__(n_frames=inputs[0].n_frames, inputs=inputs)
@@ -31,6 +56,8 @@ class Image2Text(VideoSupplier):
         return "image2text"
 
     def read(self, index, force_type=None):
+        if _is_index_array(index):
+            return _loop_read(self, index, force_type)
         import pytesseract
         img = self.inputs[0].read(index=index, force_type=np)
         return pytesseract.image_to_string(img, config='digits').strip()
@@ -45,38 +72,64 @@ class PixelCorrection(VideoSupplier):
         return "pixel_correction"
 
     def read(self, index, force_type=None):
-        key_indices = np.copy(self.inputs[0].get_key_indices())
+        if _is_index_array(index):
+            return self._read_batch(index, force_type)
+        return self._read_single(int(index), force_type)
+
+    def _correction(self, firstframe, force_type=None):
+        """Read the keyframe segment starting at firstframe, compute and cache
+        its per-pixel correction, and return (correction, segment_frames)."""
+        key_indices = self.inputs[0].get_key_indices()
+        nth = np.searchsorted(key_indices, firstframe, side="right")
+        lastframe = key_indices[nth] if nth < len(key_indices) else len(self.inputs[0])
+        images = self.inputs[0].read(index=np.arange(firstframe, lastframe), force_type=force_type)
+        xp = force_type if force_type is not None else VideoSupplier.get_array_module(images)
+        images = images.astype(xp.uint16)
+        if len(images) > 1:
+            neighbours = np.median((xp.roll(images, -1, axis=1),
+                                    xp.roll(images, 1, axis=1),
+                                    xp.roll(images, -1, axis=2),
+                                    xp.roll(images, 1, axis=2)), axis=1)
+            pixel_brightness = np.sum(images - neighbours, axis=0)
+        else:
+            pixel_brightness = xp.zeros_like(images[0])
+        correction = pixel_brightness // (lastframe - firstframe)
+        self.cache = {firstframe: correction}
+        return correction, images
+
+    def _read_single(self, index, force_type=None):
+        key_indices = self.inputs[0].get_key_indices()
         nth_keyframe = np.searchsorted(key_indices, index, side="right")
-        xp = force_type
-        res = None
-        firstframe = key_indices[nth_keyframe-1]
+        firstframe = key_indices[nth_keyframe - 1]
         correction = self.cache.get(firstframe, None)
         if correction is None:
-            pixel_brightness = None
-            lastframe = key_indices[nth_keyframe] if nth_keyframe < len(key_indices) else len(self.inputs[0])
-            for i in range(firstframe, lastframe):
-                image = self.inputs[0].read(index=i, force_type=force_type)
-                if xp is None:
-                    xp = VideoSupplier.get_array_module(image)
-                image = image.astype(xp.uint16)
-                if i == index:
-                    res = image
-                neighbours = np.median((xp.roll(image,-1,axis=0),
-                                        xp.roll(image,1,axis=0),
-                                        xp.roll(image,-1,axis=1),
-                                        xp.roll(image,1,axis=1)), axis=0)
-                if pixel_brightness is None:
-                    pixel_brightness = image - neighbours
-                else:
-                    pixel_brightness += image - neighbours
-            correction = pixel_brightness // (lastframe - firstframe)
-            self.cache = {firstframe: correction}
+            correction, images = self._correction(firstframe, force_type)
+            res = images[index - firstframe]
         else:
             res = self.inputs[0].read(index, force_type=force_type)
-            if xp is None:
-                xp = VideoSupplier.get_array_module(res)
-        res = res - correction
-        return xp.clip(res, 0, 255).astype(xp.uint8)
+        xp = force_type if force_type is not None else VideoSupplier.get_array_module(res)
+        return xp.clip(res - correction, 0, 255).astype(xp.uint8)
+
+    def _read_batch(self, index, force_type=None):
+        idx = _as_index_array(index)
+        key_indices = self.inputs[0].get_key_indices()
+        firstframes = key_indices[np.searchsorted(key_indices, idx, side="right") - 1]
+        order = np.argsort(firstframes, kind="stable")
+        sidx = idx[order]
+        sfirst = firstframes[order]
+        segments = []
+        for s, _ in zip(*np.unique(sfirst, return_index=True)):
+            loc = np.flatnonzero(sfirst == s)
+            correction = self.cache.get(s, None)
+            if correction is None:
+                correction, images = self._correction(s, force_type)
+                frames = images[sidx[loc] - s]
+            else:
+                frames = self.inputs[0].read(index=sidx[loc], force_type=force_type)
+            xp = force_type if force_type is not None else VideoSupplier.get_array_module(frames)
+            segments.append(xp.clip(frames - correction, 0, 255).astype(xp.uint8))
+        # segments are in firstframe order; restore the caller's index order
+        return np.concatenate(segments)[np.argsort(order)]
 
 
 class Arange(VideoSupplier):
@@ -93,12 +146,18 @@ class Arange(VideoSupplier):
     def read(self, index, force_type=None):
         if force_type is None:
             force_type = np
+        if _is_index_array(index):
+            idx = _as_index_array(index)
+            stacks = [r.read(index=idx, force_type=force_type) for r in self.inputs]
+            return np.stack([self._compose([st[i] for st in stacks], force_type) for i in range(len(idx))])
+        return self._compose([r.read(index=index, force_type=force_type) for r in self.inputs], force_type)
+
+    def _compose(self, frames, force_type):
         grid = [[]]
         maxdim = np.zeros(shape=(3,), dtype=int)
-        for r in self.inputs:
+        for img in frames:
             if len(grid[-1]) == self.ncols:
                 grid.append([])
-            img = r.read(index=index, force_type=force_type)
             grid[-1].append(img)
             maxdim = np.maximum(maxdim, img.shape)
 
@@ -120,6 +179,19 @@ class Concatenate(VideoSupplier):
         return "concatenate"
 
     def read(self, index, force_type=None):
+        if _is_index_array(index):
+            idx = _as_index_array(index)
+            iinput = np.searchsorted(self.videostarts, idx, side='right') - 1
+            order = np.argsort(iinput, kind="stable")
+            sidx = idx[order]
+            siinput = iinput[order]
+            segments = []
+            for inp_i, _ in zip(*np.unique(siinput, return_index=True)):
+                loc = np.flatnonzero(siinput == inp_i)
+                segments.append(self.inputs[inp_i].read(index=sidx[loc] - self.videostarts[inp_i],
+                                                        force_type=force_type))
+            # segments are in input order; restore the caller's index order
+            return np.concatenate(segments)[np.argsort(order)]
         iinput = np.searchsorted(self.videostarts, index, side='right') - 1
         index = index - self.videostarts[iinput]
         return self.inputs[iinput].read(index, force_type=force_type)
@@ -139,9 +211,10 @@ class MarkBorder(VideoSupplier):
         xp = force_type
         border = xp.zeros_like(image, dtype=bool)
         masked = image > 128
+        offset = 1 if _is_index_array(index) else 0
         for i in range(2):
             for direction in (-1, 1):
-                xp.logical_or(xp.roll(masked, direction, axis=i), border, out=border)
+                xp.logical_or(xp.roll(masked, direction, axis=i + offset), border, out=border)
         xp.logical_and(border, ~masked, out=border)
         return border.astype(np.uint8) * 255
 
@@ -180,10 +253,10 @@ class ConvertColorspace(VideoSupplier):
         """
 
         rgb = rgb.astype(xp.float32)
-        maxv = xp.amax(rgb, axis=2)
-        maxc = xp.argmax(rgb, axis=2)
-        minv = xp.amin(rgb, axis=2)
-        minc = xp.argmin(rgb, axis=2)
+        maxv = xp.amax(rgb, axis=-1)
+        maxc = xp.argmax(rgb, axis=-1)
+        minv = xp.amin(rgb, axis=-1)
+        minc = xp.argmin(rgb, axis=-1)
 
         hsv = xp.zeros(rgb.shape, dtype=xp.uint8)
         hsv[maxc == minc, 0] = xp.zeros(hsv[maxc == minc, 0].shape)
@@ -215,12 +288,12 @@ class ConvertColorspace(VideoSupplier):
         t = v * (1.0 - ((1.0 - f) * hsv[..., 1]))
 
         rgb = xp.zeros(hsv.shape, dtype=xp.uint8)
-        rgb[hi == 0, :] = xp.dstack((v, t, p))[hi == 0, :]
-        rgb[hi == 1, :] = xp.dstack((q, v, p))[hi == 1, :]
-        rgb[hi == 2, :] = xp.dstack((p, v, t))[hi == 2, :]
-        rgb[hi == 3, :] = xp.dstack((p, q, v))[hi == 3, :]
-        rgb[hi == 4, :] = xp.dstack((t, p, v))[hi == 4, :]
-        rgb[hi == 5, :] = xp.dstack((v, p, q))[hi == 5, :]
+        rgb[hi == 0, :] = xp.stack((v, t, p), axis=-1)[hi == 0, :]
+        rgb[hi == 1, :] = xp.stack((q, v, p), axis=-1)[hi == 1, :]
+        rgb[hi == 2, :] = xp.stack((p, v, t), axis=-1)[hi == 2, :]
+        rgb[hi == 3, :] = xp.stack((p, q, v), axis=-1)[hi == 3, :]
+        rgb[hi == 4, :] = xp.stack((t, p, v), axis=-1)[hi == 4, :]
+        rgb[hi == 5, :] = xp.stack((v, p, q), axis=-1)[hi == 5, :]
 
         return rgb
 
@@ -245,6 +318,9 @@ class Crop(VideoSupplier):
         return {"rect": f"{int(self.x)}x{int(self.y)}x{int(self.width)}x{int(self.height)}"}
 
     def read(self, index, force_type=None):
+        if _is_index_array(index):
+            img = self.inputs[0].read(index=index, force_type=force_type)
+            return img[:, self.y: self.y + self.height, self.x: self.x + self.width]
         last = self.last
         if last[0] == index:
             return VideoSupplier.convert(last[1], force_type)
@@ -315,6 +391,8 @@ class GenImage(VideoSupplier):
         self.exp = compile(expression, '<string>', 'exec')
 
     def read(self, index, force_type=None):
+        if _is_index_array(index):
+            return _loop_read(self, index, force_type)
         args = {
             'index':index,
             'normgrid':self.grid
@@ -337,9 +415,11 @@ class MaskAlpha(VideoSupplier):
         return {"mask": self.figure}
 
     def read(self, index, force_type=None):
+        if _is_index_array(index):
+            return _loop_read(self, index, force_type)
         img = self.inputs[0].read(index=index, force_type=np)
         if self.figure == "circle":
-            mgrid = np.meshgrid(np.linspace(-1,1,img.shape[0]), np.linspace(-1,1,img.shape[1]))
+            mgrid = np.meshgrid(np.linspace(-1,1,img.shape[1]), np.linspace(-1,1,img.shape[0]))
             mask = (np.sum(np.square(mgrid), axis=0) < 1).astype(np.uint8) * 255
             if img.shape[2] == 3:
                 img = np.stack((*np.moveaxis(img, -1, 0), mask), axis=-1)
@@ -432,6 +512,8 @@ class MaxIndex(VideoSupplier):
         return "max"
 
     def read(self, index, force_type=None):
+        if _is_index_array(index):
+            return _loop_read(self, index, force_type)
         img = self.inputs[0].read(index=index, force_type=np)
         locations = MaxIndex.get_maxpixels(img, self.count, self.radius)
         values = img[(*locations.T,)]
@@ -445,10 +527,12 @@ class MaxIndex(VideoSupplier):
 
 
 class Plot(VideoSupplier):
-    def __init__(self, reader):
-        super().__init__(n_frames=reader.n_frames, inputs=(reader,))
+    def __init__(self, reader, data_reader):
+        super().__init__(n_frames=reader.n_frames, inputs=(reader, data_reader))
 
     def read(self, index, force_type=None):
+        if _is_index_array(index):
+            return _loop_read(self, index, force_type)
         import cv2
         img = self.inputs[0].read(index=index, force_type=np)
         data = self.inputs[1].read(index=index, force_type=force_type)
@@ -468,19 +552,23 @@ class Scale(VideoSupplier):
     def get_effect_options(self):
         return {"scale": float(self.scale)}
 
-    def read(self, index, force_type=None):
+    def resize(self, img):
         lib = "cv"
-        img = self.inputs[0].read(index=index, force_type=np)
         output_shape = (int(img.shape[0] * self.scale), int(img.shape[1] * self.scale))
         if lib == "skimage":
             from skimage.transform import resize
-            resized = resize(img, output_shape)
+            return resize(img, output_shape)
         elif lib == "cv":
             import cv2
-            resized = cv2.resize(img, output_shape[::-1])
+            return cv2.resize(img, output_shape[::-1])
         else:
             raise Exception(f"Library {lib} not known")
-        return VideoSupplier.convert(resized, force_type)
+
+    def read(self, index, force_type=None):
+        img = self.inputs[0].read(index=index, force_type=np)
+        if _is_index_array(index):
+            return VideoSupplier.convert(np.stack([self.resize(f) for f in img]), force_type)
+        return VideoSupplier.convert(self.resize(img), force_type)
 
 
 def read_numbers(filename):
@@ -565,7 +653,18 @@ class PermutateFrames(VideoSupplier):
         return options
 
     def read(self, index, force_type=None):
-        if index in self.permutation if isinstance(self.permutation, dict) else 0 <= index < len(self.permutation):
+        if isinstance(self.permutation, dict):
+            if not _is_index_array(index):
+                if index in self.permutation:
+                    return self.inputs[0].read(index=self.permutation[index], force_type=force_type)
+                return self.invalid_action(index)
+            return _loop_read(self, index, force_type)
+        if _is_index_array(index):
+            idx = _as_index_array(index)
+            if np.all((idx >= 0) & (idx < len(self.permutation))):
+                return self.inputs[0].read(index=self.permutation[idx], force_type=force_type)
+            return _loop_read(self, index, force_type)
+        if 0 <= index < len(self.permutation):
             return self.inputs[0].read(index=self.permutation[index], force_type=force_type)
         return self.invalid_action(index)
 
@@ -578,8 +677,15 @@ class BgrToGray(VideoSupplier):
         return "bgr2gray"
 
     def read(self, index, force_type=None):
-        img = self.inputs[0].read(index=index // 3, force_type=force_type)
-        return img[:, :, [index % 3]]
+        if not _is_index_array(index):
+            return self.inputs[0].read(index=index // 3, force_type=force_type)[:, :, [index % 3]]
+        idx = _as_index_array(index)
+        gray = idx // 3
+        uniq, inverse = np.unique(gray, return_inverse=True)
+        frames = self.inputs[0].read(uniq, force_type=force_type)
+        # mirror the scalar [:, :, [index % 3]] (keeps the picked channel as a size-1 axis)
+        picked = frames[inverse]
+        return np.stack([picked[k, :, :, j:j + 1] for k, j in enumerate(idx % 3)])
 
 
 class GrayToBgr(VideoSupplier):
@@ -590,7 +696,15 @@ class GrayToBgr(VideoSupplier):
         return "gray2bgr"
 
     def read(self, index, force_type=None):
-        return VideoSupplier.convert(np.dstack([self.inputs[0].read(index=index * 3 + i, force_type=np) for i in range(3)]), force_type)
+        if not _is_index_array(index):
+            return VideoSupplier.convert(np.dstack([self.inputs[0].read(index=index * 3 + i, force_type=np) for i in range(3)]), force_type)
+        idx = _as_index_array(index)
+        child_idx = (idx[:, None] * 3 + np.arange(3)[None, :]).ravel()
+        frames = self.inputs[0].read(child_idx, force_type=np)
+        b = np.moveaxis(frames.reshape(len(idx), 3, *frames.shape[1:]), 1, -2)
+        if frames.ndim >= 4:  # child frames carry a channel dim, which dstack concatenates
+            b = b.reshape(*b.shape[:-2], -1)
+        return VideoSupplier.convert(b, force_type)
 
 
 class ChangeFramerate(VideoSupplier):
@@ -605,6 +719,8 @@ class ChangeFramerate(VideoSupplier):
         return {"factor": float(self.factor)}
 
     def read(self, index, force_type=None):
+        if _is_index_array(index):
+            return self.inputs[0].read(np.round(_as_index_array(index) * self.factor).astype(int), force_type=force_type)
         return self.inputs[0].read(int(np.round(index * self.factor)), force_type=force_type)
 
 
@@ -652,6 +768,8 @@ class ConstFrame(VideoSupplier):
     def read(self, index, force_type=None):
         if self.img is None:
             self.img = self.inputs[0].read(self.frame, force_type=force_type)
+        if _is_index_array(index):
+            return VideoSupplier.convert(np.stack([self.img] * len(_as_index_array(index))), force_type)
         return VideoSupplier.convert(self.img, force_type)
 
 
@@ -675,6 +793,16 @@ class Reduction(VideoSupplier):
 
     def read(self, index, force_type=None):
         img = self.inputs[0].read(index=index, force_type=np)
+        if _is_index_array(index):
+            n = len(_as_index_array(index))
+            with self.mutex:
+                if self.result is None:
+                    self.result = img.astype(np.float32).sum(axis=0)
+                else:
+                    match self.operation:
+                        case "add": self.result += img.astype(np.float32).sum(axis=0)
+                self.num_frames += n
+            return VideoSupplier.convert(np.repeat(self.result[None, ...], n, axis=0), force_type)
         with self.mutex:
             if self.result is None:
                 self.result = img.astype(np.float32)
@@ -692,7 +820,7 @@ class Overlay(VideoSupplier):
     def __init__(self, reader, overlay, x=0, y=0):
         super().__init__(n_frames=reader.n_frames, inputs=(reader, overlay))
         self.x, self.y = x, y
-        self.overlay_index = (lambda index: 1) if overlay.n_frames == 1 else (lambda index: index)
+        self.overlay_index = (lambda index: 0) if overlay.n_frames == 1 else (lambda index: index)
 
     def get_effect_name(self):
         return "overlay"
@@ -707,11 +835,7 @@ class Overlay(VideoSupplier):
             return value
         return {"x": normalize(self.x), "y": normalize(self.y)}
 
-    def read(self, index, force_type=None):
-        img = self.inputs[0].read(index=index, force_type=force_type)
-        overlay = self.inputs[1].read(index=self.overlay_index(index),
-                                      force_type=force_type)
-
+    def _composite(self, img, overlay):
         coordinates = [self.x, self.y]
         for var, val in enumerate(coordinates):
             if isinstance(val, str):
@@ -727,7 +851,7 @@ class Overlay(VideoSupplier):
 
         if overlay.shape[2] == 4:
             dim = img.shape[2]
-            alpha = overlay[:, :, 3]
+            alpha = overlay[:, :, 3:4]
             img[y:y + overlay.shape[0], x:x + overlay.shape[1]] = \
                 ((img[y:y + overlay.shape[0], x:x + overlay.shape[1]] * (255 - alpha)
                  + overlay[:, :, 0:dim] * alpha)) // 255
@@ -738,3 +862,18 @@ class Overlay(VideoSupplier):
             overlay = np.repeat(overlay, img.shape[2], axis=2)
             img[y:y + overlay.shape[0], x:x + overlay.shape[1]][overlay] = 0
         return img
+
+    def read(self, index, force_type=None):
+        if not _is_index_array(index):
+            img = self.inputs[0].read(index=index, force_type=force_type)
+            overlay = self.inputs[1].read(index=self.overlay_index(index),
+                                          force_type=force_type)
+            return self._composite(img, overlay)
+        idx = _as_index_array(index)
+        imgs = self.inputs[0].read(idx, force_type=np)
+        overlay_index = self.overlay_index(idx)
+        if _is_index_array(overlay_index):
+            overlays = self.inputs[1].read(overlay_index, force_type=np)
+            return VideoSupplier.convert(np.stack([self._composite(f, o) for f, o in zip(imgs, overlays)]), force_type)
+        overlay = self.inputs[1].read(index=overlay_index, force_type=np)
+        return VideoSupplier.convert(np.stack([self._composite(f, overlay) for f in imgs]), force_type)
