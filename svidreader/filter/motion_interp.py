@@ -15,23 +15,24 @@ image `i` appears at position (y + dy, x + dx) of image `i+1`. This
 matches the forward flow of `vkflow`. The vector field must be at the
 same spatial resolution as the images; upsampling or resizing is not
 done here.
-"""
-import numpy as np
-from scipy.ndimage import map_coordinates
 
+The effect runs on the array module (numpy or cupy) of the image input:
+with cupy images the warp runs on the GPU and nothing is copied to the
+host.
+"""
 from svidreader.video_supplier import VideoSupplier
 
 
-def _warp(img, disp_x, disp_y):
+def _warp(img, disp_x, disp_y, xp, map_coordinates):
     """Warp img (H, W, C) by a per-pixel displacement: out[y, x] = img at
     (y - disp_y, x - disp_x), bilinearly, mirroring about the edge for
     out-of-range coordinates (the ``"mirror"`` mode of
-    :func:`scipy.ndimage.map_coordinates`). The output dtype is the input's.
+    ``map_coordinates``). The output dtype is the input's.
     """
     h, w = img.shape[:2]
-    map_y = np.arange(h, dtype=np.float32)[:, None] - disp_y
-    map_x = np.arange(w, dtype=np.float32)[None, :] - disp_x
-    return np.stack([map_coordinates(img[..., c], [map_y, map_x], order=1, mode="mirror")
+    map_y = xp.arange(h, dtype=xp.float32)[:, None] - disp_y
+    map_x = xp.arange(w, dtype=xp.float32)[None, :] - disp_x
+    return xp.stack([map_coordinates(img[..., c], [map_y, map_x], order=1, mode="mirror")
                      for c in range(img.shape[2])], axis=-1)
 
 
@@ -61,7 +62,7 @@ class MotionInterpolation(VideoSupplier):
         n_frames = 0 if n_images == 0 else int((n_images - 1) * multiplier) + 1
         super().__init__(n_frames=n_frames, inputs=(reader, flow_reader))
         self.multiplier = multiplier
-        self._cache = (None,) * 6  # ((pair, force_type), a, b, flow, a_f32, b_f32)
+        self._cache = (None,) * 7  # ((pair, force_type), a, b, flow, a_f32, b_f32, xp)
 
     def get_effect_name(self):
         return "motioninterp"
@@ -76,13 +77,14 @@ class MotionInterpolation(VideoSupplier):
         key = (pair, force_type)
         c = self._cache
         if c[0] == key:
-            return c[1], c[2], c[3], c[4], c[5]
+            return c[1:]
         a = self.inputs[0].read(pair, force_type=force_type)
         b = self.inputs[0].read(pair + 1, force_type=force_type)
         flow = flow_reader.read(pair, force_type=force_type)
+        xp = force_type if force_type is not None else VideoSupplier.get_array_module(a)
         # The warps work in float32; convert each image once per pair, not
         # once per interpolated frame.
-        self._cache = (key, a, b, flow, a.astype(np.float32), b.astype(np.float32))
+        self._cache = (key, a, b, flow, a.astype(xp.float32), b.astype(xp.float32), xp)
         return self._cache[1:]
 
     def read(self, index, force_type=None):
@@ -95,23 +97,30 @@ class MotionInterpolation(VideoSupplier):
         if t == 0.0:
             # Original frame, passed through unchanged.
             return reader.read(pair, force_type=force_type)
-        a, b, flow, a_f, b_f = self._pair(pair, flow_reader, force_type)
+        a, b, flow, a_f, b_f, xp = self._pair(pair, flow_reader, force_type)
         if a.shape != b.shape:
             raise ValueError(f"frame shapes differ: {a.shape} vs {b.shape}")
         if flow.ndim < 3 or flow.shape[2] < 2:
             raise ValueError(f"motion vector frame must have shape (H, W, C) with C >= 2, got {flow.shape}")
-        f = flow[..., :2].astype(np.float32, copy=False)
+        f = flow[..., :2].astype(xp.float32, copy=False)
         if f.shape[:2] != a.shape[:2]:
             raise ValueError(
                 f"motion vector field is at resolution {f.shape[:2]} but the image "
                 f"is at {a.shape[:2]}; run the flow at image resolution or "
                 f"insert a resizing effect in the filtergraph")
-        a_t = _warp(a_f, t * f[..., 0], t * f[..., 1])
-        b_t = _warp(b_f, -(1.0 - t) * f[..., 0], -(1.0 - t) * f[..., 1])
+        match xp.__name__:
+            case "numpy":
+                from scipy.ndimage import map_coordinates as flowmap
+            case "cupy":
+                from cupyx.scipy.ndimage import map_coordinates as flowmap
+            case _:
+                raise ValueError(f"unrecognized array module {xp.__name__}")
+        a_t = _warp(a_f, t * f[..., 0], t * f[..., 1], xp, flowmap)
+        b_t = _warp(b_f, -(1.0 - t) * f[..., 0], -(1.0 - t) * f[..., 1], xp, flowmap)
         res = (1.0 - t) * a_t + t * b_t
-        if np.issubdtype(a.dtype, np.integer):
-            info = np.iinfo(a.dtype)
-            res = np.clip(np.rint(res), info.min, info.max)
+        if a.dtype.kind in "iu":
+            info = xp.iinfo(a.dtype)
+            res = xp.clip(xp.rint(res), info.min, info.max)
         # Keep the stream's dtype consistent: pass-through originals are in the
         # input dtype, so interpolated frames must be as well.
         res = res.astype(a.dtype, copy=False)
