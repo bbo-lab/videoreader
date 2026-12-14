@@ -129,3 +129,6 @@ dmypy.json
 .pyre/
 
 .idea/
+
+# Local test video
+/test/cubes_gray.mp4
