@@ -5,6 +5,7 @@ import numpy as np
 import PyNvVideoCodec as nvc
 
 from svidreader.video_supplier import VideoSupplier
+from svidreader.bbo_metadata import add_bbo_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -123,10 +124,10 @@ class PyNvVideoCodecReader(VideoSupplier):
         return VideoSupplier.convert(result, force_type)
 
     def get_meta_data(self):
-        return {
+        return add_bbo_metadata({
             "key_indices": self.get_key_indices(),
             "fps": self.get_fps(),
-        }
+        }, filename=self.filename)
 
     def close(self, recursive=False):
         if self.closed:

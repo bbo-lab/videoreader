@@ -1,6 +1,7 @@
 from decord import VideoReader
 import numpy as np
 from svidreader.video_supplier import VideoSupplier
+from svidreader.bbo_metadata import add_bbo_metadata
 from threading import Thread, Lock
 import time
 import logging
@@ -100,7 +101,7 @@ class DecordVideoReader(VideoSupplier):
         return VideoSupplier.convert(frame, force_type)
 
     def get_meta_data(self):
-        return {
+        return add_bbo_metadata({
             "key_indices": self.vr.get_key_indices(),
             "fps": self.vr.get_avg_fps()
-        }
+        }, filename=self.filename)

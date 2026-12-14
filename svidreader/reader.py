@@ -2,37 +2,14 @@ import hashlib
 from copy import deepcopy
 
 import imageio.v3 as iio
-import imageio.v2 as iio2
 import os
 import numpy as np
 from svidreader.video_supplier import VideoSupplier
 from svidreader.imagecache import ImageCache
+from svidreader.bbo_metadata import add_bbo_metadata
+from svidreader.videowrapper import ccv_video_wrapper, iio_video_wrapper
 import logging
 logger = logging.getLogger(__name__)
-
-
-class CcvReader:
-    """Frames of a ccv file from a single imageio (v2) reader that stays open, with the interface that SVidReader
-    uses of imageio's v3 readers."""
-
-    def __init__(self, iio2_reader):
-        self.iio2_reader = iio2_reader
-        self.n_frames = len(iio2_reader)
-
-    def read(self, index, **kwargs):
-        return self.iio2_reader.get_data(int(index))
-
-    def __len__(self):
-        return self.n_frames
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_value, traceback):
-        self.close()
-
-    def close(self, recursive=False):
-        self.iio2_reader.close()
 
 
 class SVidReader(VideoSupplier):
@@ -46,6 +23,7 @@ class SVidReader(VideoSupplier):
         self.has_issues = False
         self.plugin = "pyav"
         self.hash = None
+        self.pixel_format = None  # Set for gray videos, their frames are read with one channel
 
         if video[-4:] == '.ccv':
             # This import is needed for imageio to read ccv files, even though it is not used directly.
@@ -60,18 +38,13 @@ class SVidReader(VideoSupplier):
         self.vprops = iio.improps(self.video, plugin=self.plugin)
         self.mdata = iio.immeta(self.video, plugin=self.plugin, exclude_applied=False)
         if video[-4:] == '.ccv':
-            # One reader for the whole lifetime: imageio's v3 interface would open the file anew for every frame
-            # (seek to the start, parse the header, seek to the frame), which is slow on network file systems and
-            # keeps the ccv reader from reading frames ahead in blocks.
-            iio2_reader = iio2.get_reader(self.video)
-            self.reader = CcvReader(iio2_reader)
-            self.mdata = iio2_reader.get_meta_data()
-            self.mdata["sensor"] = dict(self.mdata["sensor"])
-            for key in ["offset", "size"]:
-                self.mdata["sensor"][key] = list(self.mdata["sensor"][key])
-            del self.mdata["sensor"]["_io"]
+            self.reader, self.mdata = ccv_video_wrapper.open_video(self.video)
         else:
-            self.reader = iio.imopen(self.video, "r", plugin=self.plugin)
+            # Videos that were converted from ccv files hold the sensor offset in their tags, others get offset 0
+            add_bbo_metadata(self.mdata, tags=dict(self.mdata),
+                             size=(self.vprops.shape[2], self.vprops.shape[1]))
+            self.reader, self.vprops, self.pixel_format = iio_video_wrapper.open_video(
+                self.video, self.plugin, self.mdata.get("video_format"), self.vprops)
             self.reader.n_frames = self.vprops.shape[0]
             if self.reader.n_frames == 0:
                 duration = self.mdata.get("DURATION")
@@ -99,10 +72,13 @@ class SVidReader(VideoSupplier):
             self.reader = filtergraph.create_filtergraph_from_string([self.reader],video[pipe+1:len(video)])['out']
 
         if calc_hashes:
+            # The hashes are compared with frames of get_data, so they need the same pixel format
+            format_options = {} if self.pixel_format is None else {"format": self.pixel_format}
             for img in hash_iterator(iio.imiter(video,
                                                 plugin=self.plugin,
                                                 thread_type="FRAME",
-                                                thread_count=16
+                                                thread_count=16,
+                                                **format_options
                                                 ), total=self.reader.n_frames):
                 self.hashes.append(hashlib.md5(img).hexdigest())
         self.n_frames = self.reader.n_frames

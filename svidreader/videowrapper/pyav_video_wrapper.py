@@ -1,4 +1,5 @@
 from svidreader.video_supplier import VideoSupplier
+from svidreader.bbo_metadata import add_bbo_metadata
 import av
 import numpy as np
 
@@ -123,9 +124,9 @@ class PyAvVideoReader(VideoSupplier):
         raise IndexError(f"Frame {index} not found")
 
     def get_meta_data(self):
-        return {
+        return add_bbo_metadata({
             "fps": self.get_fps()
-        }
+        }, tags=dict(self.container.metadata), size=(self.stream.width, self.stream.height))
 
     def close(self, recursive=False):
         if getattr(self, "container", None) is not None:
