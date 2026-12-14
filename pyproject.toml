@@ -17,7 +17,7 @@ classifiers = [
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
 ]
-dependencies = ["imageio", "bbo_ccvtools", "av", "numpy", "scipy", "pyyaml", "pandas", "bbo-calibcamlib"]
+dependencies = ["imageio", "bbo_ccvtools>=1.5.0","av", "numpy", "scipy", "pyyaml", "pandas", "bbo-calibcamlib"]
 
 [project.urls]
 Homepage = "https://github.com/bbo-lab/videoreader"
