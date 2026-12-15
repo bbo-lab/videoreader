@@ -1,4 +1,5 @@
 import hashlib
+import threading
 from copy import deepcopy
 
 import imageio.v3 as iio
@@ -13,8 +14,12 @@ logger = logging.getLogger(__name__)
 
 
 class SVidReader(VideoSupplier):
+    _read_lock = threading.RLock()  # Replaced by a lock of its own for each reader that gets as far as opening
+    _closed = False
+
     def __init__(self, video, calc_hashes=False, hash_iterator=iter, cache=None):
         video = str(video)
+        self._read_lock = threading.RLock()
 
         self.video = video
         self.vprops = []
@@ -84,7 +89,9 @@ class SVidReader(VideoSupplier):
         self.n_frames = self.reader.n_frames
         self.mdata['num_frames'] = self.n_frames
 
-        super().__init__(n_frames=self.n_frames, inputs=(self.reader,))
+        # Without cache, the reader is the one of imageio, which is no part of a filter graph: this is a root reader
+        super().__init__(n_frames=self.n_frames,
+                         inputs=(self.reader,) if isinstance(self.reader, VideoSupplier) else ())
 
     def __enter__(self):
         return self
@@ -99,7 +106,19 @@ class SVidReader(VideoSupplier):
         return self.mdata.get("fps")
 
     def close(self, recursive=False):
-        self.reader.close()
+        # Not while a frame is read: caches read ahead in other threads, and imageio's reader crashes if it is
+        # closed during a read or read after it was closed
+        with self._read_lock:
+            if not self._closed:
+                self._closed = True
+                if getattr(self, "reader", None) is not None:
+                    self.reader.close()
+
+    def _read(self, index):
+        with self._read_lock:
+            if self._closed:
+                raise RuntimeError(f"{self.video} is closed")
+            return self.reader.read(index=index)
 
     def get_data(self, fr_idx):
         requ_idx = fr_idx
@@ -107,7 +126,7 @@ class SVidReader(VideoSupplier):
         if self.has_issues and requ_idx >= 1 and self.last_frame + 1 != fr_idx:
             requ_idx = requ_idx - 1
 
-        img = self.reader.read(index=requ_idx)
+        img = self._read(requ_idx)
 
         if len(self.hashes) == 0:
             return img
@@ -128,7 +147,7 @@ class SVidReader(VideoSupplier):
             requ_idx = requ_idx + fr_idx - cur_fr_idx
             logger.log(logging.WARNING, f"try {requ_idx}")
 
-            img = self.reader.read(index=requ_idx)
+            img = self._read(requ_idx)
             imghash = hashlib.md5(img).hexdigest()
 
         return img

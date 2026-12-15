@@ -102,7 +102,7 @@ def unescape(str):
     return result
 
 
-def get_reader(filename, backend="decord", cache=False, options=None) -> VideoSupplier:
+def get_reader(filename, backend="iio", cache=False, options=None) -> VideoSupplier:
     if isinstance(filename, Path):
         filename = filename.as_posix()
 

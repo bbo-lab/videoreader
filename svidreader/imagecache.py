@@ -155,11 +155,27 @@ class ImageCache(VideoSupplier):
         self.keyframes = keyframes if keyframes is not None else reader.get_key_indices()
         self.ptp = PriorityThreadPool(processes=processes)
 
+    def stop_loading(self):
+        """ Ends reading ahead and waits for a read that is under way. Needed before the input is closed: a reader
+        that is closed while a worker reads from it may crash (imageio's pyav reader does). """
+        ptp = getattr(self, "ptp", None)
+        if ptp is not None:
+            ptp.close()
+            try:
+                ptp.join()
+            except Exception as e:  # E.g. when the cache is deleted from one of its own workers
+                logger.debug(f"Could not wait for the workers of the cache: {e}")
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if self.num_entered == 1:  # The inputs are closed next
+            self.stop_loading()
+        super().__exit__(exc_type, exc_value, traceback)
+
     def close(self, recursive=False):
-        if self.ptp is None:
+        if getattr(self, "ptp", None) is None:
             logger.log(logging.ERROR, "closed multiple times")
         else:
-            self.ptp.close()
+            self.stop_loading()
             self.ptp = None
         super().close(recursive=recursive)
 
