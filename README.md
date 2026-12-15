@@ -59,14 +59,26 @@ The syntax is oriented on ffmpeg, generally:
 
 `get_reader(filename, backend=..., cache=...)` supports:
 
- - `decord` (default for video files)
+ - `iio` (default; imageio-based, always used for `.ccv` files)
+ - `decord` (random frame access returned wrong frames in long FFV1/Matroska videos, sequential reads were correct)
  - `pyav`
- - `iio` (imageio-based; used automatically for `.ccv` files)
  - `pynv` (PyNvVideoCodec, NVIDIA hardware decoding; random frame access
    is not working as expected yet)
 
 Image sequences (directories, `.zip`, `.tif`/`.tiff`, `.raw`) are read
 with `ImageReader` regardless of the backend.
+
+## Metadata
+
+`reader.get_meta_data()["sensor"]` holds the offset of the recorded field on the sensor (`offset`) and the size of
+the sensor (`size`), for ccv files and for videos that
+[ccvtools](https://github.com/bbo-lab/ccvtools) converted from ccv files; other videos get the offset `[0, 0]`.
+For converted videos, `get_meta_data()["ccv"]` holds the complete header of the ccv file and the parameters of the
+conversion.
+
+`reader.get_frame_metadata()` returns the per-frame metadata of such files as a numpy structured array with one row
+per frame (`source_frame`, `index`, `timestamp_computer`, `timestamp_cam`, `extra`), or `None` for videos without.
+It is read from the file at the first call.
 
 ## run_pipeline.py
 

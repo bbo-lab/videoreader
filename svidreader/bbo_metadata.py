@@ -28,6 +28,22 @@ def _from_ccv_tags(mdata, tags):
 FORMATS = (_from_ccv_tags,)
 
 
+def read_frame_metadata(filename):
+    """ Per-frame metadata of a video: a numpy structured array with one row per frame, or None if the video holds
+    none. For ccv files and for videos that ccvtools converted from ccv files, the columns are source_frame (position
+    of the frame in the ccv file), index (frame number stored with the frame), timestamp_computer, timestamp_cam and
+    extra (see ccvtools.conversion).
+
+    The table is read from the file with each call, which takes a moment for long videos (ccv files: minutes).
+    """
+    try:
+        from ccvtools import conversion
+    except ImportError:
+        logger.warning("ccvtools is too old to read the per-frame metadata of videos")
+        return None
+    return conversion.read_frame_metadata(str(filename))
+
+
 def add_bbo_metadata(mdata, tags=None, size=None, filename=None):
     """ Adds the metadata that tools of the BBO lab expect of a video to the metadata of a video.
 

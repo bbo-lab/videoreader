@@ -31,6 +31,7 @@ class PyAvVideoReader(VideoSupplier):
             container = av.open(filename)
 
         self.container = container
+        self.video = str(filename)
         self.stream = container.streams.video[0]
 
         n_frames = self.stream.frames

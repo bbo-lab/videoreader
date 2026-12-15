@@ -114,6 +114,20 @@ class VideoSupplier:
             return {}
         return self.inputs[0].get_meta_data()
 
+    def get_frame_metadata(self):
+        """ Per-frame metadata of the video file (see svidreader.bbo_metadata.read_frame_metadata), None if it has
+        none. Readers of video files read it from the file at the first call; other suppliers pass on the table of
+        their first input unchanged, also if they change the order or the number of the frames. """
+        video = getattr(self, "video", None)
+        if isinstance(video, str):
+            if not hasattr(self, "_frame_metadata"):
+                from svidreader.bbo_metadata import read_frame_metadata
+                self._frame_metadata = read_frame_metadata(video)
+            return self._frame_metadata
+        if not self.inputs:
+            return None
+        return self.inputs[0].get_frame_metadata()
+
     def read(self, index, force_type=None):
         raise NotImplementedError("This method has to be overriden")
 

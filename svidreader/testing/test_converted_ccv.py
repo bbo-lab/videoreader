@@ -91,6 +91,30 @@ class TestConvertedCcv(unittest.TestCase):
                 if not np.array_equal(from_mkv, from_ccv):
                     self.fail(f"read({fr}) differs between ccv and converted video")
 
+    def test_frame_metadata_from_readers(self):
+        """ Readers return the per-frame table of the video, with and without cache and for each backend """
+        expected = conversion.read_frame_metadata(self.ccv)
+        readers = [filtergraph.get_reader(self.mkv, backend="iio", cache=False), SVidReader(self.mkv),
+                   filtergraph.get_reader(self.mkv, backend="decord"),
+                   filtergraph.get_reader(self.ccv, backend="iio", cache=False)]
+        for reader in readers:
+            with reader:
+                table = reader.get_frame_metadata()
+                self.assertEqual(len(table), N_FRAMES)
+                np.testing.assert_array_equal(table, expected)
+                self.assertEqual(table["index"][3], 1003)
+                self.assertIs(reader.get_frame_metadata(), table)  # Read from the file once
+
+    def test_no_frame_metadata(self):
+        """ A video that was not converted from a ccv file has no per-frame table """
+        import imageio
+        plain = os.path.join(self.tmp.name, "plain.mkv")
+        with imageio.get_writer(plain, fps=25, codec="ffv1", pixelformat="gray", macro_block_size=1) as writer:
+            for image in self.images[:5]:
+                writer.append_data(image)
+        with filtergraph.get_reader(plain, backend="iio", cache=False) as reader:
+            self.assertIsNone(reader.get_frame_metadata())
+
     def test_frame_metadata(self):
         from_ccv = conversion.read_frame_metadata(self.ccv)
         from_mkv = conversion.read_frame_metadata(self.mkv)
